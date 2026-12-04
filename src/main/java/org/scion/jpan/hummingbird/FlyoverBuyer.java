@@ -21,13 +21,13 @@ import java.util.ArrayList;
 import java.util.List;
 import org.scion.jpan.Path;
 import org.scion.jpan.PathMetadata;
-import org.scion.jpan.ScionUtil;
 import org.scion.jpan.internal.header.HummingbirdPathRaw;
 import org.scion.jpan.proto.hummingbird.Marketplace;
 
 /**
  * Buys flyovers for SCION paths from a Hummingbird marketplace. For every AS on a path, it buys a
- * slice of the cheapest fitting asset and redeems it for a flyover.
+ * slice of the cheapest fitting asset and redeems it for a flyover, if there are any fitting assets
+ * for that AS.
  */
 public final class FlyoverBuyer {
 
@@ -41,15 +41,16 @@ public final class FlyoverBuyer {
   }
 
   /**
-   * Buys and redeems one flyover for every AS on a SCION path. The purchase is all or nothing.
+   * Buys and redeems one flyover for every AS with a fitting asset on a SCION path. The chosen
+   * assets are bought together: all or none.
    *
    * @param bandwidth in kbit/s
    * @param startTime in Unix seconds. It must be in the past, or the routers drop the packets.
    * @param duration in seconds. It is rounded up to the time steps of the asset.
    * @return one flyover per hop field, for {@link HummingbirdRequestPath}. Hop fields without a
    *     flyover have null.
-   * @throws IOException if an AS has no fitting asset, the total price exceeds maxPrice, or a call
-   *     to the marketplace fails. In the last case, the flyovers may be paid.
+   * @throws IOException if the total price exceeds maxPrice or a call to the marketplace fails. In
+   *     the last case, the flyovers may be paid.
    */
   public Flyover[] buyPath(Path scionPath, int bandwidth, long startTime, int duration)
       throws IOException {
@@ -72,24 +73,32 @@ public final class FlyoverBuyer {
     }
 
     List<Marketplace.BuyAsset> orders = new ArrayList<>();
+    List<Integer> orderSlots = new ArrayList<>(); // The slot of orders.get(n).
     for (int n = 0; n < slots.size(); n++) {
       int slot = slots.get(n);
       // The metadata lists two interfaces per link, so AS n first appears at index 2n - 1.
       long isdAs = interfaces.get(n == 0 ? 0 : 2 * n - 1).getIsdAs();
-      orders.add(
+      Marketplace.BuyAsset order =
           chooseOrder(
               isdAs,
               path.getFlyoverIngress(slot),
               path.getFlyoverEgress(slot),
               bandwidth,
               startTime,
-              duration));
+              duration);
+      if (order != null) { // An AS without a fitting asset gets no flyover.
+        orders.add(order);
+        orderSlots.add(slot);
+      }
+    }
+    if (orders.isEmpty()) {
+      return flyovers; // No AS sells a fitting asset, so nothing is bought.
     }
 
     Marketplace.BuyAssetsResponse bought = marketplace.buyAssets(orders, maxPrice);
     // Each asset is redeemed with its own call. The response lists the assets in request order.
     for (int n = 0; n < orders.size(); n++) {
-      int slot = slots.get(n);
+      int slot = orderSlots.get(n);
       flyovers[slot] =
           redeem(
               bought.getAssets(n).getAssetId(),
@@ -125,7 +134,8 @@ public final class FlyoverBuyer {
    * Searches the assets of one interface pair and builds an order for the cheapest one that fits.
    * The order rounds the duration and the bandwidth up to what the asset requires.
    *
-   * @throws IOException if no asset fits or the search fails
+   * @return null if no asset fits
+   * @throws IOException if the search fails
    */
   private Marketplace.BuyAsset chooseOrder(
       long isdAs, int ingress, int egress, int bandwidth, long startTime, int duration)
@@ -153,10 +163,7 @@ public final class FlyoverBuyer {
       }
     }
     if (cheapest == null) {
-      throw new IOException(
-          String.format(
-              "No asset for %s %d>%d with %d kbit/s",
-              ScionUtil.toStringIA(isdAs), ingress, egress, bandwidth));
+      return null;
     }
     return MarketplaceClient.order(
         cheapest.getAssetId(), (int) cheapestBandwidth, startTime, (int) cheapestDuration);

@@ -115,15 +115,39 @@ class FlyoverBuyerTest {
     assertEquals(0, server.getRequestCount());
   }
 
-  /** If the first AS has no asset, the search stops there and nothing is bought. */
+  /** Skips AS 110, which has no fitting asset. The flyover of AS 111 must still land in slot 3. */
   @Test
-  void testBuyPathNoAsset() throws Exception {
+  void testBuyPathPartial() throws Exception {
+    server.enqueue(found(asset(0, 1, 10, 0, START + 3600)));
     server.enqueue(found());
-    FlyoverBuyer buyer = buyer();
+    server.enqueue(found(asset(2, 1, 10, 0, START + 3600)));
+    enqueuePurchase(2);
     Path path = tiny4();
-    IOException e = assertThrows(IOException.class, () -> buyer.buyPath(path, 1000, START, 10));
-    assertEquals("No asset for 1-ff00:0:112 0>1 with 1000 kbit/s", e.getMessage());
-    assertEquals(1, server.getRequestCount()); // only the first search
+    Flyover[] flyovers = buyer().buyPath(path, 1000, START, 10);
+
+    assertSearch(IA_112, 0, 1);
+    assertSearch(IA_110, 2, 1);
+    assertSearch(IA_111, 41, 0);
+    Marketplace.BuyAssetsRequest buy =
+        Marketplace.BuyAssetsRequest.parseFrom(server.takeRequest().getBody().readByteArray());
+    assertEquals(2, buy.getAssetsCount());
+    assertEquals(RES_ID, flyovers[0].getResID());
+    assertNull(flyovers[1]);
+    assertNull(flyovers[2]);
+    assertEquals(RES_ID + 1, flyovers[3].getResID());
+    // Throws if a flyover is in the wrong slot.
+    new HummingbirdRequestPath(path, flyovers);
+  }
+
+  /** Buys nothing if no AS has a fitting asset. */
+  @Test
+  void testBuyPathNobodySells() throws Exception {
+    for (int i = 0; i < 3; i++) {
+      server.enqueue(found());
+    }
+    Flyover[] flyovers = buyer().buyPath(tiny4(), 1000, START, 10);
+    assertArrayEquals(new Flyover[4], flyovers);
+    assertEquals(3, server.getRequestCount()); // only the searches
   }
 
   /**
