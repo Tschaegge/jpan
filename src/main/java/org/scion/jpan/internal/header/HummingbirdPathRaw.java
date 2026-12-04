@@ -274,9 +274,9 @@ public class HummingbirdPathRaw {
   }
 
   /**
-   * Ingress of hop {@code hopIdx} in travel direction. 0 at the source, because there the packet
-   * comes from inside the AS, even if the hop field names an interface. At a crossover it is the
-   * previous hop's.
+   * Returns the ingress interface of hop field {@code hopIdx} in travel direction. Returns 0 for
+   * the first hop field, because the packet comes from inside the source AS. At a crossover,
+   * returns the ingress of the previous hop field.
    */
   public int getFlyoverIngress(int hopIdx) {
     if (hopIdx == 0) {
@@ -289,9 +289,9 @@ public class HummingbirdPathRaw {
   }
 
   /**
-   * Egress of hop {@code hopIdx} in travel direction. 0 at the destination, because there the
-   * packet goes to a host inside the AS, even if the hop field names an interface. At a crossover
-   * it is the next hop's.
+   * Returns the egress interface of hop field {@code hopIdx} in travel direction. Returns 0 for the
+   * last hop field, because the packet goes to a host inside the destination AS. At a crossover,
+   * returns the egress of the next hop field.
    */
   public int getFlyoverEgress(int hopIdx) {
     if (hopIdx == getHopFieldCount() - 1) {

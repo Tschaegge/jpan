@@ -26,77 +26,55 @@ import org.scion.jpan.internal.header.HummingbirdPathRaw;
 import org.scion.jpan.proto.hummingbird.Marketplace;
 
 /**
- * Gets flyovers from a Hummingbird marketplace: it searches for an asset, buys the part of it that
- * is needed and redeems that part. Each step is one call of {@link MarketplaceClient}.
+ * Buys flyovers for SCION paths from a Hummingbird marketplace. For every AS on a path, it buys a
+ * slice of the cheapest fitting asset and redeems it for a flyover.
  */
 public final class FlyoverBuyer {
 
   private final MarketplaceClient marketplace;
   private final long maxPrice;
 
-  /**
-   * A buyer that pays at most maxPrice for one purchase.
-   *
-   * @param marketplace where the flyovers are bought
-   * @param maxPrice the most one purchase of {@link #buyPath}, all flyovers of the path together,
-   *     may cost, in the smallest unit of the marketplace's currency.
-   */
+  /** Creates a buyer that spends at most maxPrice per {@link #buyPath} call. */
   public FlyoverBuyer(MarketplaceClient marketplace, long maxPrice) {
     this.marketplace = marketplace;
     this.maxPrice = maxPrice;
   }
 
   /**
-   * Buys one flyover for every AS of a SCION path in a single purchase and redeems them. The
-   * purchase is all or nothing: if it would cost more than maxPrice, nothing is bought. Redeeming
-   * takes one call per flyover, since each AS derives the key for its own flyover. If one call
-   * fails, no flyover is returned, but everything stays paid: an asset whose redemption failed at
-   * the AS can be redeemed again, one already redeemed only fetched as a reservation, which this
-   * class does not do yet.
+   * Buys and redeems one flyover for every AS on a SCION path. The purchase is all or nothing.
    *
-   * @param scionPath a {@link org.scion.jpan.RequestPath} from JPAN's path lookup
-   * @param bandwidth in kbit/s, not a codepoint, the same for every AS
-   * @param startTime absolute Unix seconds, in the past or the router drops the packets
-   * @param duration length of the reservations in seconds, at least; each AS may round it up
-   * @return one slot per hop field, ready for {@link HummingbirdRequestPath}. null in the second
-   *     hop field of an AS at a segment change, which carries no flyover (Appendix A.5)
-   * @throws IOException if an AS has no fitting asset, the purchase costs more than maxPrice or a
-   *     call to the marketplace fails
-   * @throws IllegalStateException if {@code scionPath} is not a SCION {@link
-   *     org.scion.jpan.RequestPath}
-   * @throws IllegalArgumentException if the path is empty, as for a destination in the local AS, or
-   *     its metadata does not have two interfaces per link
+   * @param bandwidth in kbit/s
+   * @param startTime in Unix seconds. It must be in the past, or the routers drop the packets.
+   * @param duration in seconds. It is rounded up to the time steps of the asset.
+   * @return one flyover per hop field, for {@link HummingbirdRequestPath}. Hop fields without a
+   *     flyover have null.
+   * @throws IOException if an AS has no fitting asset, the total price exceeds maxPrice, or a call
+   *     to the marketplace fails. In the last case, the flyovers may be paid.
    */
   public Flyover[] buyPath(Path scionPath, int bandwidth, long startTime, int duration)
       throws IOException {
-    // The same type-5 bytes the HummingbirdRequestPath will have, so the slots match.
+    if (scionPath.getRawPath().length == 0) {
+      return new Flyover[0]; // The destination is in the local AS, so there is nothing to buy.
+    }
+    // Convert as HummingbirdRequestPath does, so that the flyover slots match.
     byte[] rawPath = HummingbirdRequestPath.toHummingbird(scionPath);
     HummingbirdPathRaw path = HummingbirdPathRaw.create(ByteBuffer.wrap(rawPath));
     Flyover[] flyovers = new Flyover[path.getHopFieldCount()];
-    // The hop fields carry no ISD-AS, so it comes from the metadata.
+    // Hop fields do not contain the ISD-AS, so it is taken from the metadata.
     List<PathMetadata.PathInterface> interfaces = scionPath.getMetadata().getInterfaces();
 
-    // One slot per AS: at a segment change the AS has two hop fields, the second without a flyover.
-    List<Integer> slots = new ArrayList<>(); // slots.get(n) is the slot of the n-th AS
+    // At a segment change an AS has two hop fields. Only the first one gets a flyover.
+    List<Integer> slots = new ArrayList<>();
     for (int i = 0; i < flyovers.length; i++) {
       if (path.getCrossOver(i) != 1) {
         slots.add(i);
       }
     }
-    // Two entries per link, so every AS except the first and the last appears twice. Checked
-    // before the first search, so that broken metadata costs no call to the marketplace.
-    int asCount = slots.size();
-    if (interfaces.size() != 2 * (asCount - 1)) {
-      throw new IllegalArgumentException(
-          String.format(
-              "The path has %d ASes, so its metadata needs %d interfaces, not %d",
-              asCount, 2 * (asCount - 1), interfaces.size()));
-    }
 
-    // chooseOrder throws if no asset fits. Nothing is bought before this loop ends.
     List<Marketplace.BuyAsset> orders = new ArrayList<>();
-    for (int n = 0; n < asCount; n++) {
+    for (int n = 0; n < slots.size(); n++) {
       int slot = slots.get(n);
+      // The metadata lists two interfaces per link, so AS n first appears at index 2n - 1.
       long isdAs = interfaces.get(n == 0 ? 0 : 2 * n - 1).getIsdAs();
       orders.add(
           chooseOrder(
@@ -108,10 +86,8 @@ public final class FlyoverBuyer {
               duration));
     }
 
-    // One purchase for the whole path: the marketplace buys all of it or nothing.
     Marketplace.BuyAssetsResponse bought = marketplace.buyAssets(orders, maxPrice);
-    // RedeemAsset has no batch form: each AS derives the key for its own flyover. The response
-    // lists the bought assets in the order of the request.
+    // Each asset is redeemed with its own call. The response lists the assets in request order.
     for (int n = 0; n < orders.size(); n++) {
       int slot = slots.get(n);
       flyovers[slot] =
@@ -125,36 +101,29 @@ public final class FlyoverBuyer {
   }
 
   /**
-   * Redeems a bought asset and turns the reservation into a flyover. The marketplace does not send
-   * the interfaces or the time window back, so they come from the order. The window must be the one
-   * bought, which may be longer than the one asked for: the AS derives Ak over it.
+   * Redeems a bought asset and returns its flyover.
    *
-   * @param assetId the ID from {@link MarketplaceClient#buyAssets}, not the one from the search
-   * @throws IOException also if the reservation does not fit a flyover hop field
+   * @param assetId the ID returned by {@link MarketplaceClient#buyAssets}, not the ID of the search
+   * @throws IOException if the call fails
    */
   private Flyover redeem(ByteString assetId, int ingress, int egress, Marketplace.BuyAsset order)
       throws IOException {
     Marketplace.RedeemAssetResponse reservation = marketplace.redeemAsset(assetId);
     long start = order.getStartsAtExactly().getSeconds();
     long duration = order.getStopsAtExactly().getSeconds() - start;
-    try {
-      return new Flyover(
-          ingress,
-          egress,
-          reservation.getReservationId(),
-          reservation.getBwDataplaneEncoding(),
-          start,
-          (int) duration,
-          reservation.getAuthenticationKey().toByteArray());
-    } catch (IllegalArgumentException e) {
-      throw new IOException("Marketplace returned an unusable reservation: " + e.getMessage(), e);
-    }
+    return new Flyover(
+        ingress,
+        egress,
+        reservation.getReservationId(),
+        reservation.getBwDataplaneEncoding(),
+        start,
+        (int) duration,
+        reservation.getAuthenticationKey().toByteArray());
   }
 
   /**
-   * Searches for an asset and orders the part of it that is needed: of the assets that still cover
-   * the window once it is rounded up to their minimum duration and granularity, the cheapest. The
-   * order takes that rounded window and at least the asset's minimum bandwidth.
+   * Searches the assets of one interface pair and builds an order for the cheapest one that fits.
+   * The order rounds the duration and the bandwidth up to what the asset requires.
    *
    * @throws IOException if no asset fits or the search fails
    */
@@ -176,7 +145,7 @@ public final class FlyoverBuyer {
               && asset.getStopsAt().getSeconds() >= startTime + billable
               && Integer.toUnsignedLong(asset.getBandwidth()) >= billableBandwidth;
       long price = price(asset, billableBandwidth, billable);
-      if (fits && price < cheapestPrice) { // on a tie the first, as the marketplace sorts by ID
+      if (fits && price < cheapestPrice) { // on a tie, the lower asset ID wins
         cheapest = asset;
         cheapestPrice = price;
         cheapestDuration = billable;
@@ -194,10 +163,10 @@ public final class FlyoverBuyer {
   }
 
   /**
-   * The seconds an asset bills and a reservation from it lasts: at least the asset's minimum
-   * duration, rounded up to its granularity.
+   * Returns the duration in seconds that an asset sells for a requested duration: at least the
+   * asset's minimum duration, rounded up to its granularity.
    *
-   * @return 0 if the asset has no granularity, so it cannot be bought
+   * @return 0 if the asset has no granularity and cannot be bought
    */
   static long billableDuration(Marketplace.SearchAsset asset, int duration) {
     long granularity = Integer.toUnsignedLong(asset.getTimeGranularity());
@@ -209,17 +178,19 @@ public final class FlyoverBuyer {
   }
 
   /**
-   * The price the marketplace computes for an order: unit price times bandwidth times seconds. It
-   * adds its transaction fee on top, so the amount charged is higher.
+   * Returns the price of an order without the marketplace's transaction fee: unit price times
+   * bandwidth times duration.
    *
-   * @return {@link Long#MAX_VALUE} if the product overflows, so such an asset is never the cheapest
+   * @return {@link Long#MAX_VALUE} if the result overflows
    */
   static long price(Marketplace.SearchAsset asset, long bandwidth, long billableDuration) {
-    try {
-      long unitPrice = Integer.toUnsignedLong(asset.getPrice());
-      return Math.multiplyExact(Math.multiplyExact(unitPrice, bandwidth), billableDuration);
-    } catch (ArithmeticException e) {
+    long unitPrice = Integer.toUnsignedLong(asset.getPrice());
+    // a * b * c > Long.MAX_VALUE exactly when c > Long.MAX_VALUE / a / b, which cannot overflow.
+    if (unitPrice != 0
+        && bandwidth != 0
+        && billableDuration > Long.MAX_VALUE / unitPrice / bandwidth) {
       return Long.MAX_VALUE;
     }
+    return unitPrice * bandwidth * billableDuration;
   }
 }

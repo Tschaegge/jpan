@@ -59,7 +59,7 @@ public class TestUtil {
   }
 
   /**
-   * The bytes of a hex string without separators, such as "0a1b" for {0x0a, 0x1b}.
+   * Converts a hex string without separators, such as "0a1b", to bytes.
    *
    * @throws IllegalArgumentException if the string has an odd number of digits
    */
