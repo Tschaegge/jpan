@@ -122,7 +122,7 @@ class HummingbirdRequestPathTest {
     // Its bytes are Hummingbird already, wrapping it would convert them a second time.
     HummingbirdRequestPath reserved = new HummingbirdRequestPath(scionPath(), new Flyover[0]);
     assertThrows(
-        IllegalStateException.class, () -> new HummingbirdRequestPath(reserved, new Flyover[0]));
+        IllegalArgumentException.class, () -> new HummingbirdRequestPath(reserved, new Flyover[0]));
   }
 
   /**
@@ -145,9 +145,8 @@ class HummingbirdRequestPathTest {
   }
 
   /**
-   * A path that starts and ends inside a segment: source B and destination C in the middle of a
-   * down segment A -> B -> C -> D. Their hop fields keep the interfaces towards A and D (5 and 7),
-   * but the flyover of the source is for ingress 0 and the one of the destination for egress 0.
+   * Requires ingress 0 at the source and egress 0 at the destination. The hop fields there name
+   * other interfaces, because the path starts and ends inside a longer segment.
    */
   @Test
   void testFirstAndLastHopUseZero() {

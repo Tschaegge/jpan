@@ -36,8 +36,9 @@ import org.scion.jpan.ScionUtil;
 import org.scion.jpan.proto.hummingbird.Marketplace;
 
 /**
- * A mock marketplace that answers like the test marketplace of tiny4: a self-signed certificate for
- * marketplace.local, protobuf on success, JSON on error.
+ * Tests {@link MarketplaceClient} against a mock of the tiny4 test marketplace. The mock has a
+ * self-signed certificate for marketplace.local and answers with protobuf on success and JSON on
+ * error.
  */
 class MarketplaceClientTest {
 
@@ -55,16 +56,15 @@ class MarketplaceClientTest {
       com.google.protobuf.ByteString.copyFrom(fromHex("000000000000000f"));
 
   /**
-   * A search on tiny4 at AS 112 with the pair (0, 1) for 10 s of 1000 kbit/s from 2026-11-03
-   * 11:29:26 UTC, as captured with curl. It sends ingress 0 as "18 00": 0 means "starts in this
-   * AS", so it must be on the wire.
+   * A search request captured with curl on tiny4: AS 112, interfaces (0, 1), 10 s of 1000 kbit/s.
+   * Ingress 0 must be on the wire, as "18 00".
    */
   private static final String SEARCH_REQUEST =
       "109282808080e07f1800200128e807320608968ba7d7063a0608a08ba7d706";
 
   /**
-   * The answer of the tiny4 marketplace to an earlier search at AS 112 with the pair (0, 1), as
-   * captured with curl: one asset, 1 Gbit/s, valid for 100 days.
+   * Sends the same search as curl and parses an answer captured on tiny4: one asset, 1 Gbit/s,
+   * valid for 100 days.
    */
   @Test
   void testSearchAssets() throws Exception {
@@ -87,13 +87,11 @@ class MarketplaceClientTest {
         fromHex(SEARCH_REQUEST), request.getBody().readByteArray()); // the same as curl
   }
 
-  /**
-   * A purchase on the tiny4 marketplace, as captured with curl: 10 s of 1000 kbit/s from asset 14.
-   */
+  /** A purchase request captured with curl on tiny4: 10 s of 1000 kbit/s from asset 14. */
   private static final String BUY_REQUEST =
       "0a1d0a08000000000000000e120608cad7a6d7061a0608d4d7a6d70620e80710a08d06";
 
-  /** The marketplace's answer to BUY_REQUEST: asset 15, cost 10109. */
+  /** Sends BUY_REQUEST like curl and parses the captured answer: asset 15, cost 10109. */
   @Test
   void testBuyAssets() throws Exception {
     start(MARKETPLACE_CERT);
@@ -111,10 +109,7 @@ class MarketplaceClientTest {
     assertArrayEquals(fromHex(BUY_REQUEST), request.getBody().readByteArray()); // the same as curl
   }
 
-  /**
-   * A 200 answer without asset IDs, as an empty body from a proxy would be: the client cannot tell
-   * what was bought.
-   */
+  /** An answer without asset IDs, such as an empty body from a proxy, causes an IOException. */
   @Test
   void testBuyAssetsEmptyAnswer() throws Exception {
     start(MARKETPLACE_CERT);
@@ -128,7 +123,7 @@ class MarketplaceClientTest {
     assertTrue(e.getMessage().contains("0 asset IDs, expected 1"), e.getMessage());
   }
 
-  /** Two asset IDs for one order break the rule of one ID per order as much as none. */
+  /** Two asset IDs for one order cause an IOException. */
   @Test
   void testBuyAssetsTooManyIds() throws Exception {
     start(MARKETPLACE_CERT);
@@ -143,9 +138,8 @@ class MarketplaceClientTest {
   }
 
   /**
-   * A purchase reaches the marketplace at most once. The connection drops after the marketplace
-   * read the order, so it may have bought: the client must report that, not send the order again.
-   * The search first puts the connection in the pool, as in FlyoverBuyer.buyPath.
+   * Does not resend a purchase after the connection drops, because the marketplace may already have
+   * bought. The search comes first, because OkHttp resends only over a reused connection.
    */
   @Test
   void testBuyAssetsNotSentTwice() throws Exception {
@@ -163,10 +157,7 @@ class MarketplaceClientTest {
     assertEquals(2, server.getRequestCount(), "the search and one purchase");
   }
 
-  /**
-   * The order that curl sent on tiny4 for 10 s of 1000 kbit/s from asset 17, from 2026-11-03
-   * 13:01:01 UTC: the inside of BUY_REQUEST in FlyoverBuyerTest.
-   */
+  /** Builds the same order as curl on tiny4: 10 s of 1000 kbit/s from asset 17. */
   @Test
   void testOrder() {
     com.google.protobuf.ByteString asset17 =
@@ -177,8 +168,8 @@ class MarketplaceClientTest {
   }
 
   /**
-   * Redeeming asset 15 from testBuyAssets on tiny4. The real 16-byte key is replaced by 00 to 0f.
-   * Also checks the headers, which every call carries.
+   * Redeems asset 15 from testBuyAssets with an answer captured on tiny4, whose key is replaced by
+   * 00 to 0f. Also checks the headers that every call sends.
    */
   @Test
   void testRedeemAsset() throws Exception {
@@ -190,7 +181,7 @@ class MarketplaceClientTest {
         fromHex("000102030405060708090a0b0c0d0e0f"),
         reservation.getAuthenticationKey().toByteArray());
     assertEquals(0, reservation.getReservationId()); // not on the wire: 0 is the default
-    assertEquals(276, reservation.getBwDataplaneEncoding()); // the codepoint of 1004 kbit/s
+    assertEquals(276, reservation.getBwDataplaneEncoding()); // 1004 kbit/s, encoded
 
     RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
     assertEquals("/proto.hummingbird.v1.MarketplaceService/RedeemAsset", request.getPath());
@@ -264,7 +255,7 @@ class MarketplaceClientTest {
         .setBody(new Buffer().write(ByteString.decodeHex(hex)));
   }
 
-  /** The answer of the tiny4 marketplace to a call without a token, as captured with curl. */
+  /** Reports the error that the tiny4 marketplace returns for a call without a token. */
   @Test
   void testError() {
     start(MARKETPLACE_CERT);
@@ -280,7 +271,7 @@ class MarketplaceClientTest {
     assertTrue(e.getMessage().contains("missing bearer token"), e.getMessage());
   }
 
-  /** A proxy in between may answer with HTML instead of a Connect error. */
+  /** Reports an HTML error page, as a proxy may send instead of a Connect error. */
   @Test
   void testErrorNotConnect() {
     start(MARKETPLACE_CERT);
@@ -309,14 +300,33 @@ class MarketplaceClientTest {
     }
   }
 
-  /** A server with any other certificate, even one for the same name, is not the marketplace. */
+  /** Reads at most MAX_PAGES pages, although the marketplace says there are more. */
+  @Test
+  void testSearchAssetsMaxPages() throws Exception {
+    start(MARKETPLACE_CERT);
+    Marketplace.SearchAssetsResponse page =
+        Marketplace.SearchAssetsResponse.newBuilder()
+            .addAssets(Marketplace.SearchAsset.getDefaultInstance())
+            .setHasMore(true)
+            .build();
+    // One page more than the client may read, so that a 101st request would not wait forever.
+    for (int i = 0; i <= MarketplaceClient.MAX_PAGES; i++) {
+      server.enqueue(protoResponse(okio.ByteString.of(page.toByteArray()).hex()));
+    }
+    List<Marketplace.SearchAsset> assets =
+        client(MARKETPLACE_CERT).searchAssets(1, 0, 1, 1000, 1793705366L, 10);
+    assertEquals(MarketplaceClient.MAX_PAGES, assets.size());
+    assertEquals(MarketplaceClient.MAX_PAGES, server.getRequestCount());
+  }
+
+  /** Rejects a server with another certificate, even one for the same name. */
   @Test
   void testRejectsOtherCertificate() {
     start(certificate());
     assertThrows(SSLException.class, () -> client(MARKETPLACE_CERT).redeemAsset(ASSET_15));
   }
 
-  /** A base URL that OkHttp cannot call fails in the constructor, not on the first call. */
+  /** Rejects a base URL without http or https already in the constructor. */
   @Test
   void testRejectsUrlWithoutHttp() {
     assertThrows(
@@ -338,7 +348,7 @@ class MarketplaceClientTest {
     }
   }
 
-  /** Like curl --cacert server.crt --resolve marketplace.local:port:127.0.0.1. */
+  /** Returns a client that trusts only {@code trusted} and resolves marketplace.local locally. */
   private MarketplaceClient client(HeldCertificate trusted) throws IOException {
     return new MarketplaceClient(
         "https://marketplace.local:" + server.getPort(),

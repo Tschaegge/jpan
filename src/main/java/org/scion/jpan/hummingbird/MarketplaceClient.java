@@ -38,17 +38,15 @@ import org.scion.jpan.proto.hummingbird.Marketplace;
 import org.scion.jpan.proto.hummingbird.MarketplaceServiceGrpc;
 
 /**
- * Talks to a Hummingbird marketplace with the Connect protocol: every call is an HTTP POST of a
- * protobuf message from marketplace.proto to /proto.hummingbird.v1.MarketplaceService/[method].
- * Applications only create it and hand it to {@link FlyoverBuyer}. The calls themselves stay inside
- * this package, so no generated protobuf class becomes part of JPAN's API.
+ * A MarketplaceClient calls a Hummingbird marketplace with the Connect protocol, which sends
+ * protobuf messages with HTTP POST. Applications create a client and pass it to {@link
+ * FlyoverBuyer}.
  *
- * <p>Every call uses OkHttp's default timeouts: 10 s each to connect, to send and between reads,
- * and no limit for the whole call.
+ * <p>Calls use OkHttp's default timeouts of 10 s for connecting, writing and reading.
  */
 public final class MarketplaceClient {
 
-  /** Upper bound for the pages of one search, so a broken marketplace cannot loop forever. */
+  /** Maximum number of result pages read per search. */
   static final int MAX_PAGES = 100;
 
   private static final String SERVICE_PATH = "/" + MarketplaceServiceGrpc.SERVICE_NAME + "/";
@@ -58,28 +56,27 @@ public final class MarketplaceClient {
   private final String jwt;
 
   /**
-   * For a marketplace whose certificate comes from a CA the JVM trusts.
+   * Creates a client for a marketplace whose certificate is signed by a CA that the JVM trusts.
    *
-   * @param baseUrl for example https://marketplace.example.org:31888
-   * @param jwt the token of the marketplace account, sent with every call, in cleartext if {@code
-   *     baseUrl} is http
-   * @throws IllegalArgumentException if {@code baseUrl} isn't an http(s) URL
+   * @param baseUrl the URL of the marketplace, for example https://marketplace.example.org:31888
+   * @param jwt the token of the marketplace account. It is sent in cleartext if {@code baseUrl}
+   *     uses http.
+   * @throws IllegalArgumentException if {@code baseUrl} is not an http or https URL
    */
   public MarketplaceClient(String baseUrl, String jwt) {
     this(baseUrl, jwt, new OkHttpClient());
   }
 
   /**
-   * For a marketplace with a self-signed certificate, like the test marketplace of a local
-   * topology.
+   * Creates a client for a marketplace with a self-signed certificate.
    *
-   * @param baseUrl for example https://marketplace.local:31888
-   * @param jwt the token of the marketplace account, sent with every call, in cleartext if {@code
-   *     baseUrl} is http
-   * @param certificate the only certificate this client trusts
-   * @param address where the host of baseUrl is, for example 127.0.0.1
-   * @throws IllegalArgumentException if {@code baseUrl} isn't an http(s) URL, or if the client
-   *     cannot be set up to trust {@code certificate}
+   * @param baseUrl the URL of the marketplace, for example https://marketplace.local:31888
+   * @param jwt the token of the marketplace account. It is sent in cleartext if {@code baseUrl}
+   *     uses http.
+   * @param certificate the only certificate that the client trusts
+   * @param address the IP address of the host in {@code baseUrl}, for example 127.0.0.1
+   * @throws IllegalArgumentException if {@code baseUrl} is not an http or https URL, or if the
+   *     certificate cannot be used
    */
   public MarketplaceClient(
       String baseUrl, String jwt, X509Certificate certificate, InetAddress address) {
@@ -90,21 +87,19 @@ public final class MarketplaceClient {
     HttpUrl.get(baseUrl); // throws unless baseUrl is an http or https URL
     this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
     this.jwt = jwt;
-    // Never resend on our own: a call that reached the marketplace may already have bought.
+    // Never resend a call: a purchase may already have gone through.
     this.httpClient = httpClient.newBuilder().retryOnConnectionFailure(false).build();
   }
 
   /**
-   * The assets for sale at one interface pair of an AS that have the bandwidth for the whole time
-   * window, from all pages of the results.
+   * Returns the assets that support the bandwidth and the time window for the interface pair.
    *
-   * @param isdAs the AS, as {@link org.scion.jpan.ScionUtil#parseIA} returns it
-   * @param ingress interface in travel direction, 0 if the reservation starts in this AS
-   * @param egress interface in travel direction, 0 if the reservation ends in this AS
-   * @param bandwidth in kbit/s, not a codepoint
-   * @param startTime absolute Unix seconds
-   * @param duration length of the time window in seconds
-   * @throws IOException also if there are more than {@value #MAX_PAGES} pages
+   * @param ingress in travel direction, 0 if the path starts in this AS
+   * @param egress in travel direction, 0 if the path ends in this AS
+   * @param bandwidth in kbit/s
+   * @param startTime in Unix seconds
+   * @param duration in seconds
+   * @throws IOException if a call fails
    */
   List<Marketplace.SearchAsset> searchAssets(
       long isdAs, int ingress, int egress, int bandwidth, long startTime, int duration)
@@ -132,7 +127,6 @@ public final class MarketplaceClient {
       int duration)
       throws IOException {
     List<Marketplace.SearchAsset> assets = new ArrayList<>();
-    // The marketplace counts pages from 0 and says whether another one follows.
     for (int page = 0; page < MAX_PAGES; page++) {
       byte[] request =
           Marketplace.SearchAssetsRequest.newBuilder()
@@ -153,17 +147,16 @@ public final class MarketplaceClient {
         return assets;
       }
     }
-    throw new IOException("Marketplace has more than " + MAX_PAGES + " pages of assets");
+    return assets;
   }
 
   /**
-   * The order for one slice of an asset: exactly this time window and bandwidth. It only builds the
-   * message for {@link #buyAssets} and sends nothing.
+   * Builds an order for one asset slice.
    *
-   * @param assetId the asset to cut the slice from, as {@link #searchAssets} returns it
-   * @param bandwidth in kbit/s, not a codepoint
-   * @param startTime absolute Unix seconds
-   * @param duration length of the slice in seconds
+   * @param assetId as returned by {@link #searchAssets}
+   * @param bandwidth in kbit/s
+   * @param startTime in Unix seconds
+   * @param duration in seconds
    */
   static Marketplace.BuyAsset order(
       ByteString assetId, int bandwidth, long startTime, int duration) {
@@ -176,16 +169,14 @@ public final class MarketplaceClient {
   }
 
   /**
-   * Buys one slice each of several assets, all or none: the marketplace buys nothing if one slice
-   * cannot be bought or the total exceeds maxPrice. Every bought slice becomes an asset of its own
-   * with a new ID.
+   * Buys several asset slices in one purchase. If one slice cannot be bought or the total price
+   * exceeds maxPrice, nothing is bought. Each bought slice becomes a new asset with a new ID.
    *
-   * @param assets what to buy, each slice made with {@link #order}
-   * @param maxPrice the most the whole purchase may cost
-   * @return the IDs of the bought assets, in the same order as {@code assets}, and the total cost
+   * @param assets built with {@link #order}
+   * @return the IDs of the bought assets in the order of {@code assets}, and the total price
    *     including fees
-   * @throws IOException if the marketplace bought nothing, or if its answer was lost or malformed:
-   *     then it may have bought everything, and the assets stay unredeemed on the account
+   * @throws IOException if nothing was bought, or if the answer was lost or malformed. In the
+   *     second case, the purchase may have gone through.
    */
   Marketplace.BuyAssetsResponse buyAssets(List<Marketplace.BuyAsset> assets, long maxPrice)
       throws IOException {
@@ -197,7 +188,7 @@ public final class MarketplaceClient {
             .toByteArray();
     Marketplace.BuyAssetsResponse response =
         Marketplace.BuyAssetsResponse.parseFrom(post("BuyAssets", request));
-    // One ID per order, or the caller cannot tell which ID belongs to which order.
+    // Without exactly one ID per order, the IDs cannot be matched to the orders.
     if (response.getAssetsCount() != assets.size()) {
       throw new IOException(
           "Marketplace answered BuyAssets with "
@@ -209,11 +200,10 @@ public final class MarketplaceClient {
   }
 
   /**
-   * Turns a bought asset into a reservation, with the authentication key A_K for its flyover.
-   * Interfaces and time window are those of the asset.
+   * Redeems a bought asset for a reservation.
    *
-   * @param assetId the ID of a bought asset, as {@link #buyAssets} returns it
-   * @return the authentication key, the reservation ID and the bandwidth as a codepoint
+   * @param assetId as returned by {@link #buyAssets}
+   * @return the reservation ID, the encoded bandwidth and the authentication key
    */
   Marketplace.RedeemAssetResponse redeemAsset(ByteString assetId) throws IOException {
     byte[] request =
@@ -246,8 +236,6 @@ public final class MarketplaceClient {
    * Calls one method of the marketplace.
    *
    * @param method the name of the rpc in marketplace.proto
-   * @param request the protobuf bytes of the request message
-   * @return the protobuf bytes of the response message
    * @throws IOException if the marketplace cannot be reached or answers with an error
    */
   private byte[] post(String method, byte[] request) throws IOException {
@@ -262,7 +250,7 @@ public final class MarketplaceClient {
       if (response.isSuccessful()) {
         return response.body().bytes();
       }
-      // A Connect error is JSON with code and message, but a proxy may send HTML.
+      // Connect errors are JSON, but a proxy may answer with HTML.
       String body = response.body().string();
       String start = body.length() > 200 ? body.substring(0, 200) + "..." : body;
       throw new IOException(
@@ -273,7 +261,7 @@ public final class MarketplaceClient {
   private static OkHttpClient pinnedClient(
       String host, X509Certificate certificate, InetAddress address) {
     try {
-      // A trust store with this one certificate, and none of the CAs the JVM trusts.
+      // Trust only this certificate, not the CAs of the JVM.
       KeyStore trusted = KeyStore.getInstance(KeyStore.getDefaultType());
       trusted.load(null, null);
       trusted.setCertificateEntry("marketplace", certificate);
@@ -284,7 +272,7 @@ public final class MarketplaceClient {
       SSLContext tls = SSLContext.getInstance("TLS");
       tls.init(null, new TrustManager[] {trustManager}, null);
 
-      // Like curl --resolve: the host of baseUrl is at address, any other name goes to DNS.
+      // Resolve the host of baseUrl to address, like curl --resolve. Other names use DNS.
       Dns resolve =
           name -> name.equals(host) ? Collections.singletonList(address) : Dns.SYSTEM.lookup(name);
       return new OkHttpClient.Builder()

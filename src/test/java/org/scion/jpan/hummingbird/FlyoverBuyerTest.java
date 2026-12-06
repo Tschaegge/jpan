@@ -37,9 +37,8 @@ import org.scion.jpan.ScionUtil;
 import org.scion.jpan.proto.hummingbird.Marketplace;
 
 /**
- * {@link FlyoverBuyer#buyPath} against a mock marketplace whose answers are built field by field.
- * The wire format of each call, byte for byte as captured with curl on tiny4, is tested in {@link
- * MarketplaceClientTest}.
+ * Tests {@link FlyoverBuyer#buyPath} against a mock marketplace. {@link MarketplaceClientTest}
+ * tests the wire format of each call.
  */
 class FlyoverBuyerTest {
 
@@ -49,7 +48,7 @@ class FlyoverBuyerTest {
   private static final long START = 1793710861L;
   private static final int RES_ID = 100;
 
-  /** Made up: three ASes in one segment (SegLen 3, ConsDir), hop fields 0>1, 2>3, 4>0. */
+  /** An invented path through three ASes in one segment, with hop fields 0>1, 2>3 and 4>0. */
   private static final String ONE_SEGMENT_PATH =
       "00003000010000006a7f08be003f00000001000000000000003f00020003000000000000"
           + "003f00040000000000000000";
@@ -61,7 +60,7 @@ class FlyoverBuyerTest {
     server.shutdown();
   }
 
-  /** tiny4: AS 110 has two hop fields, only the first carries a flyover (Appendix A.5). */
+  /** Buys the tiny4 path. AS 110 has two hop fields, and only the first gets a flyover (A.5). */
   @Test
   void testBuyPath() throws Exception {
     Path path = tiny4();
@@ -78,21 +77,21 @@ class FlyoverBuyerTest {
     assertEquals(RES_ID + 1, flyovers[1].getResID());
     assertNull(flyovers[2]);
     assertEquals(RES_ID + 2, flyovers[3].getResID());
-    for (int n = 0; n < 3; n++) { // each redeem takes the n-th asset of the purchase, not the first
+    for (int n = 0; n < 3; n++) { // redemption n uses the n-th bought asset
       Marketplace.RedeemAssetRequest redeem =
           Marketplace.RedeemAssetRequest.parseFrom(server.takeRequest().getBody().readByteArray());
       assertEquals(boughtId(n), redeem.getIfPairAssetId());
     }
-    // The rest of a flyover comes from its redemption and its order.
+    // The other fields come from the redemption and the order.
     assertEquals(276, flyovers[0].getBw());
     assertEquals(START, flyovers[0].getStartTime());
     assertEquals(10, flyovers[0].getDuration());
     assertArrayEquals(new byte[16], flyovers[0].getAk());
-    // Throws if a flyover is in a slot whose interfaces differ from its own.
+    // Throws if a flyover is in the wrong slot.
     new HummingbirdRequestPath(path, flyovers);
   }
 
-  /** The third AS is in slot 2 but in interface entry 3. On tiny4 slot and entry are equal. */
+  /** In one segment, the third AS is in slot 2 but in metadata entry 3. On tiny4, both are 3. */
   @Test
   void testBuyPathOneSegment() throws Exception {
     buyPath(path(fromHex(ONE_SEGMENT_PATH), IA_112, 1, IA_110, 2, IA_110, 3, IA_111, 4), 3);
@@ -101,52 +100,61 @@ class FlyoverBuyerTest {
     assertSearch(IA_111, 4, 0);
   }
 
-  /** Metadata with more interfaces than the bytes have links is refused before the first call. */
+  /** A destination in the local AS needs no flyovers, so the marketplace is not called. */
   @Test
-  void testBuyPathTooManyInterfaces() {
-    long[] tooMany = {IA_112, 1, IA_110, 2, IA_110, 1, IA_111, 41, IA_111, 42, IA_112, 2};
-    Path path = path(HummingbirdRequestPathTest.TINY4_PATH, tooMany);
-    IllegalArgumentException e =
-        assertThrows(IllegalArgumentException.class, () -> buyPath(path, 3));
-    assertEquals("The path has 3 ASes, so its metadata needs 4 interfaces, not 6", e.getMessage());
+  void testBuyPathLocal() throws IOException {
+    Path local =
+        PackageVisibilityHelper.createDummyPath(
+            IA_112,
+            IA_112,
+            new byte[] {127, 0, 0, 1},
+            8080,
+            new byte[0],
+            new InetSocketAddress("127.0.0.1", 31000));
+    Flyover[] flyovers = buyer().buyPath(local, 1000, START, 10);
+    assertEquals(0, flyovers.length);
     assertEquals(0, server.getRequestCount());
   }
 
-  /** Metadata with fewer interfaces than the bytes have links is refused before the first call. */
+  /** Skips AS 110, which has no fitting asset. The flyover of AS 111 must still land in slot 3. */
   @Test
-  void testBuyPathTooFewInterfaces() {
-    Path path = path(HummingbirdRequestPathTest.TINY4_PATH, IA_112, 1, IA_110, 2);
-    IllegalArgumentException e =
-        assertThrows(IllegalArgumentException.class, () -> buyPath(path, 3));
-    assertEquals("The path has 3 ASes, so its metadata needs 4 interfaces, not 2", e.getMessage());
-    assertEquals(0, server.getRequestCount());
-  }
-
-  /** A retry checks the metadata before it looks for earlier purchases, too. */
-  @Test
-  void testBuyPathTooFewInterfacesLookFirst() throws Exception {
-    Path path = path(HummingbirdRequestPathTest.TINY4_PATH, IA_112, 1, IA_110, 2);
-    FlyoverBuyer buyer = buyer();
-    assertThrows(IllegalArgumentException.class, () -> buyer.buyPath(path, 1000, START, 10, true));
-    assertEquals(0, server.getRequestCount());
-  }
-
-  /** If the first AS has no asset, the search stops there and nothing is bought. */
-  @Test
-  void testBuyPathNoAsset() throws Exception {
+  void testBuyPathPartial() throws Exception {
+    server.enqueue(found(asset(0, 1, 10, 0, START + 3600)));
     server.enqueue(found());
-    FlyoverBuyer buyer = buyer();
+    server.enqueue(found(asset(2, 1, 10, 0, START + 3600)));
+    enqueuePurchase(2);
     Path path = tiny4();
-    IOException e = assertThrows(IOException.class, () -> buyer.buyPath(path, 1000, START, 10));
-    assertEquals("No asset for 1-ff00:0:112 0>1 with 1000 kbit/s", e.getMessage());
-    assertEquals(1, server.getRequestCount()); // only the first search
+    Flyover[] flyovers = buyer().buyPath(path, 1000, START, 10);
+
+    assertSearch(IA_112, 0, 1);
+    assertSearch(IA_110, 2, 1);
+    assertSearch(IA_111, 41, 0);
+    Marketplace.BuyAssetsRequest buy =
+        Marketplace.BuyAssetsRequest.parseFrom(server.takeRequest().getBody().readByteArray());
+    assertEquals(2, buy.getAssetsCount());
+    assertEquals(RES_ID, flyovers[0].getResID());
+    assertNull(flyovers[1]);
+    assertNull(flyovers[2]);
+    assertEquals(RES_ID + 1, flyovers[3].getResID());
+    // Throws if a flyover is in the wrong slot.
+    new HummingbirdRequestPath(path, flyovers);
+  }
+
+  /** Buys nothing if no AS has a fitting asset. */
+  @Test
+  void testBuyPathNobodySells() throws Exception {
+    for (int i = 0; i < 3; i++) {
+      server.enqueue(found());
+    }
+    Flyover[] flyovers = buyer().buyPath(tiny4(), 1000, START, 10);
+    assertArrayEquals(new Flyover[4], flyovers);
+    assertEquals(3, server.getRequestCount()); // only the searches
   }
 
   /**
-   * The cheapest asset by unit price x bandwidth x seconds, after rounding, for the first AS. Asked
-   * for 15 s of 1000 kbit/s: A costs 2 x 1200 x 20 = 48000, B 1 x 1700 x 30 = 51000, D 1 x 2500 x
-   * 20 = 50000, and C ends before the rounded window. Each shortcut picks another one: unit price
-   * alone or no rounding B, no minimum bandwidth D, no window check C.
+   * Picks the cheapest asset after rounding the duration up to the granularity and the bandwidth up
+   * to the asset's minimum. Each other asset would win under one wrong rule: asset 2 if only the
+   * unit price counts, asset 3 without checking the end, asset 4 without the minimum bandwidth.
    */
   @Test
   void testBuyCheapest() throws Exception {
@@ -161,7 +169,7 @@ class FlyoverBuyerTest {
     enqueuePurchase(3);
 
     Flyover[] flyovers = buyer().buyPath(tiny4(), 1000, START, 15);
-    assertEquals(20, flyovers[0].getDuration()); // the window bought, which the AS derives Ak over
+    assertEquals(20, flyovers[0].getDuration()); // rounded up to the granularity
     for (int i = 0; i < 3; i++) {
       server.takeRequest(); // the searches
     }
@@ -173,7 +181,21 @@ class FlyoverBuyerTest {
     assertEquals(START + 20, order.getStopsAtExactly().getSeconds());
   }
 
-  /** A reservation that does not fit a flyover is the marketplace's fault: an IOException. */
+  /** Returns Long.MAX_VALUE instead of a wrapped price, and 0 if a factor is 0. */
+  @Test
+  void testPriceOverflow() {
+    Marketplace.SearchAsset max = Marketplace.SearchAsset.newBuilder().setPrice(-1).build();
+    Marketplace.SearchAsset half = Marketplace.SearchAsset.newBuilder().setPrice(1 << 31).build();
+    Marketplace.SearchAsset free = Marketplace.SearchAsset.newBuilder().setPrice(0).build();
+    assertEquals(Long.MAX_VALUE, FlyoverBuyer.price(max, 0xFFFFFFFFL, 1)); // first product
+    assertEquals(Long.MAX_VALUE, FlyoverBuyer.price(half, 1L << 31, 2)); // second product
+    assertEquals(1L << 62, FlyoverBuyer.price(half, 1L << 31, 1)); // largest without overflow
+    assertEquals(0, FlyoverBuyer.price(free, 0xFFFFFFFFL, 0xFFFFFFFFL));
+    assertEquals(0, FlyoverBuyer.price(max, 0, 0xFFFFFFFFL));
+    assertEquals(0, FlyoverBuyer.price(max, 0xFFFFFFFFL, 0));
+  }
+
+  /** A reservation that does not fit into a flyover is rejected. */
   @Test
   void testBuyPathUnusableReservation() throws Exception {
     for (int i = 0; i < 3; i++) {
@@ -183,8 +205,9 @@ class FlyoverBuyerTest {
     server.enqueue(redeemed(RES_ID, new byte[15]));
     FlyoverBuyer buyer = buyer();
     Path path = tiny4();
-    IOException e = assertThrows(IOException.class, () -> buyer.buyPath(path, 1000, START, 10));
-    assertTrue(e.getMessage().contains("ak must be 16 bytes"), e.getMessage());
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> buyer.buyPath(path, 1000, START, 10));
+    assertEquals("ak must be 16 bytes", e.getMessage());
   }
 
   /**
@@ -279,7 +302,7 @@ class FlyoverBuyerTest {
 
   private static final byte[] KEY = fromHex("000102030405060708090a0b0c0d0e0f");
 
-  /** A reservation of the account at 1000 kbit/s that lasts 20 s, with KEY. */
+  /** Returns a reservation of the account at 1000 kbit/s that lasts 20 s, with KEY. */
   private static Marketplace.Reservation reservation(
       int resId, long isdAs, int ingress, int egress, long start) {
     return Marketplace.Reservation.newBuilder()
@@ -295,7 +318,7 @@ class FlyoverBuyerTest {
         .build();
   }
 
-  /** An asset the account bought for 20 s of 1000 kbit/s and has not redeemed. */
+  /** Returns an asset that the account bought for 20 s of 1000 kbit/s and has not redeemed. */
   private static Marketplace.SearchAsset owned(
       int id, long isdAs, int ingress, int egress, long start) {
     return Marketplace.SearchAsset.newBuilder()
@@ -309,12 +332,12 @@ class FlyoverBuyerTest {
         .build();
   }
 
-  /** The tiny4 path 112 -> 110 -> 111 with the interfaces the control service reports for it. */
+  /** Returns the tiny4 path 112 -> 110 -> 111 with the interfaces from the control service. */
   private static Path tiny4() {
     return path(HummingbirdRequestPathTest.TINY4_PATH, IA_112, 1, IA_110, 2, IA_110, 1, IA_111, 41);
   }
 
-  /** A request path with the interfaces the control service reports, as (ISD-AS, ID) pairs. */
+  /** Returns a request path whose metadata has the given (ISD-AS, interface ID) pairs. */
   static Path path(byte[] raw, long... isdAsAndId) {
     PathMetadata.Builder metadata = PathMetadata.newBuilder().setRaw(raw.clone());
     for (int i = 0; i < isdAsAndId.length; i += 2) {
@@ -324,7 +347,7 @@ class FlyoverBuyerTest {
     return PackageVisibilityHelper.createRequestPath(metadata.build(), dst);
   }
 
-  /** Buys a path of n ASes from a marketplace with an asset for each; answer i gets RES_ID + i. */
+  /** Buys a path of n ASes. Flyover i gets the reservation ID RES_ID + i. */
   private Flyover[] buyPath(Path path, int n) throws IOException {
     for (int i = 0; i < n; i++) {
       server.enqueue(found(asset(i, 1, 10, 0, START + 3600)));
@@ -333,7 +356,7 @@ class FlyoverBuyerTest {
     return buyer().buyPath(path, 1000, START, 10);
   }
 
-  /** After the searches: one purchase of n assets, then their n redemptions. */
+  /** Queues the answers to a purchase of n assets and to their n redemptions. */
   private void enqueuePurchase(int n) {
     server.enqueue(protoResponse(bought(n)));
     for (int i = 0; i < n; i++) {
@@ -341,7 +364,7 @@ class FlyoverBuyerTest {
     }
   }
 
-  /** A purchase of n assets, with the IDs {@link #boughtId}. */
+  /** Returns the answer to a purchase of n assets, with the IDs from {@link #boughtId}. */
   private static Marketplace.BuyAssetsResponse bought(int n) {
     Marketplace.BuyAssetsResponse.Builder bought = Marketplace.BuyAssetsResponse.newBuilder();
     for (int i = 0; i < n; i++) {
@@ -350,7 +373,7 @@ class FlyoverBuyerTest {
     return bought.build();
   }
 
-  /** An asset like those on tiny4: 1 Gbit/s, at least 10 s, from now until stopsAt. */
+  /** Returns an asset like those on tiny4: 1 Gbit/s, at least 10 s, valid until stopsAt. */
   static Marketplace.SearchAsset asset(
       int id, int price, int granularity, int bandwidthMin, long stopsAt) {
     return Marketplace.SearchAsset.newBuilder()
@@ -369,7 +392,7 @@ class FlyoverBuyerTest {
         Marketplace.SearchAssetsResponse.newBuilder().addAllAssets(Arrays.asList(assets)).build());
   }
 
-  /** The ID of the n-th asset a mock purchase returns: 20 + n, unlike any search ID. */
+  /** Returns the ID of the n-th bought asset, 20 + n, which differs from every search ID. */
   private static com.google.protobuf.ByteString boughtId(int n) {
     return com.google.protobuf.ByteString.copyFrom(new byte[] {(byte) (20 + n)});
   }
@@ -398,7 +421,7 @@ class FlyoverBuyerTest {
     assertEquals(ingress + ">" + egress, search.getIfIdIngress() + ">" + search.getIfIdEgress());
   }
 
-  /** Over plain HTTP: TLS is tested in MarketplaceClientTest. */
+  /** Returns a buyer that uses plain HTTP. MarketplaceClientTest tests TLS. */
   private FlyoverBuyer buyer() throws IOException {
     server.start();
     MarketplaceClient client = new MarketplaceClient(server.url("/").toString(), "test-jwt");
