@@ -153,7 +153,10 @@ public final class FlyoverBuyer {
           billable > 0
               && billable <= 0xFFFF // ResDuration has 16 bits in the flyover hop field
               && asset.getStopsAt().getSeconds() >= startTime + billable
-              && Integer.toUnsignedLong(asset.getBandwidth()) >= billableBandwidth;
+              && Integer.toUnsignedLong(asset.getBandwidth()) >= billableBandwidth
+              // The marketplace sells slices above these maxima, but refuses to redeem them.
+              && billable <= Integer.toUnsignedLong(asset.getTimeMaxDuration())
+              && billableBandwidth <= Integer.toUnsignedLong(asset.getBandwidthMax());
       long price = price(asset, billableBandwidth, billable);
       if (fits && price < cheapestPrice) { // on a tie, the lower asset ID wins
         cheapest = asset;

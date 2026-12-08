@@ -180,6 +180,34 @@ class FlyoverBuyerTest {
     assertEquals(START + 20, order.getStopsAtExactly().getSeconds());
   }
 
+  /**
+   * Skips assets whose maxima are below the order, which asks for 20 s and at least 1000 kbit/s.
+   * Asset 1 sits exactly at both maxima and is bought. Each other asset would win under one wrong
+   * rule: asset 2 without the duration check or with the requested 15 s, asset 3 without the
+   * bandwidth check, asset 4 with the requested bandwidth instead of its minimum.
+   */
+  @Test
+  void testBuyWithinMaxima() throws Exception {
+    server.enqueue(
+        found(
+            withMaxima(asset(1, 2, 10, 0, START + 3600), 1000, 20),
+            withMaxima(asset(2, 1, 10, 0, START + 3600), 1000, 19),
+            withMaxima(asset(3, 1, 10, 0, START + 3600), 999, 20),
+            withMaxima(asset(4, 1, 10, 1500, START + 3600), 1200, 20)));
+    server.enqueue(found(asset(5, 1, 10, 0, START + 3600)));
+    server.enqueue(found(asset(6, 1, 10, 0, START + 3600)));
+    enqueuePurchase(3);
+
+    buyer().buyPath(tiny4(), 1000, START, 15);
+    for (int i = 0; i < 3; i++) {
+      server.takeRequest(); // the searches
+    }
+    Marketplace.BuyAsset order =
+        Marketplace.BuyAssetsRequest.parseFrom(server.takeRequest().getBody().readByteArray())
+            .getAssets(0);
+    assertEquals(asset(1, 2, 10, 0, START + 3600).getAssetId(), order.getAssetId());
+  }
+
   /** Returns Long.MAX_VALUE instead of a wrapped price, and 0 if a factor is 0. */
   @Test
   void testPriceOverflow() {
@@ -250,17 +278,31 @@ class FlyoverBuyerTest {
     return bought.build();
   }
 
-  /** Returns an asset like those on tiny4: 1 Gbit/s, at least 10 s, valid until stopsAt. */
+  /**
+   * Returns an asset like those on tiny4: 1 Gbit/s, sold for at least 10 s and at most a day, valid
+   * until stopsAt.
+   */
   static Marketplace.SearchAsset asset(
       int id, int price, int granularity, int bandwidthMin, long stopsAt) {
     return Marketplace.SearchAsset.newBuilder()
         .setAssetId(com.google.protobuf.ByteString.copyFrom(new byte[] {(byte) id}))
         .setBandwidth(1000000)
         .setBandwidthMin(bandwidthMin)
+        .setBandwidthMax(1000000)
         .setTimeGranularity(granularity)
         .setTimeMinDuration(10)
+        .setTimeMaxDuration(86400)
         .setStopsAt(Timestamp.newBuilder().setSeconds(stopsAt))
         .setPrice(price)
+        .build();
+  }
+
+  /** Returns the asset with other maxima, in kbit/s and seconds. */
+  private static Marketplace.SearchAsset withMaxima(
+      Marketplace.SearchAsset asset, int bandwidthMax, int timeMaxDuration) {
+    return asset.toBuilder()
+        .setBandwidthMax(bandwidthMax)
+        .setTimeMaxDuration(timeMaxDuration)
         .build();
   }
 
