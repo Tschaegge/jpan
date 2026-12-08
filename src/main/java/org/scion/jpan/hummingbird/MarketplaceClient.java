@@ -94,6 +94,8 @@ public final class MarketplaceClient {
   /**
    * Returns the assets that support the bandwidth and the time window for the interface pair.
    *
+   * @param owned false for the assets on sale, true for the assets this account bought and has not
+   *     redeemed yet. A purchase whose answer got lost shows up there.
    * @param ingress in travel direction, 0 if the path starts in this AS
    * @param egress in travel direction, 0 if the path ends in this AS
    * @param bandwidth in kbit/s
@@ -102,22 +104,6 @@ public final class MarketplaceClient {
    * @throws IOException if a call fails
    */
   List<Marketplace.SearchAsset> searchAssets(
-      long isdAs, int ingress, int egress, int bandwidth, long startTime, int duration)
-      throws IOException {
-    return search(false, isdAs, ingress, egress, bandwidth, startTime, duration);
-  }
-
-  /**
-   * Like {@link #searchAssets}, but the assets this account bought and has not redeemed yet. A
-   * purchase whose answer got lost shows up here.
-   */
-  List<Marketplace.SearchAsset> ownedAssets(
-      long isdAs, int ingress, int egress, int bandwidth, long startTime, int duration)
-      throws IOException {
-    return search(true, isdAs, ingress, egress, bandwidth, startTime, duration);
-  }
-
-  private List<Marketplace.SearchAsset> search(
       boolean owned,
       long isdAs,
       int ingress,

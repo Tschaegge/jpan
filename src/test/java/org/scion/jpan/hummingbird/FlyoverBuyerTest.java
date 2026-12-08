@@ -287,10 +287,10 @@ class FlyoverBuyerTest {
             Marketplace.FetchReservationsResponse.newBuilder()
                 .addReservations(reservation(3, IA_112, 0, 1, START))
                 .build()));
-    server.enqueue(found(owned(29, IA_110, 2, 3, START), owned(30, IA_110, 2, 1, START)));
+    server.enqueue(found(owned(30, IA_110, 2, 1, START)));
+    server.enqueue(redeemed(RES_ID, new byte[16])); // asset 30, redeemed where it is found
     server.enqueue(found(owned(31, IA_111, 41, 0, START - 1)));
     server.enqueue(found(asset(5, 1, 10, 0, START + 3600))); // the search at AS 111
-    server.enqueue(redeemed(RES_ID, new byte[16])); // asset 30
     server.enqueue(protoResponse(bought(1)));
     server.enqueue(redeemed(RES_ID + 1, new byte[16]));
     Path path = tiny4();
@@ -300,11 +300,11 @@ class FlyoverBuyerTest {
         "/proto.hummingbird.v1.MarketplaceService/FetchReservations",
         server.takeRequest().getPath());
     assertSearch(true, IA_110, 2, 1);
-    assertSearch(true, IA_111, 41, 0);
-    assertSearch(false, IA_111, 41, 0);
     Marketplace.RedeemAssetRequest redeem =
         Marketplace.RedeemAssetRequest.parseFrom(server.takeRequest().getBody().readByteArray());
     assertEquals(30, redeem.getIfPairAssetId().byteAt(0));
+    assertSearch(true, IA_111, 41, 0);
+    assertSearch(false, IA_111, 41, 0);
     Marketplace.BuyAssetsRequest buy =
         Marketplace.BuyAssetsRequest.parseFrom(server.takeRequest().getBody().readByteArray());
     assertEquals(1, buy.getAssetsCount());
@@ -317,7 +317,7 @@ class FlyoverBuyerTest {
     new HummingbirdRequestPath(path, flyovers);
   }
 
-  /** If a lookup fails, the retry cannot know what was paid, so it buys and redeems nothing. */
+  /** If a lookup fails, the retry cannot know what was paid, so it buys nothing. */
   @Test
   void testLookFirstFails() throws Exception {
     server.enqueue(protoResponse(Marketplace.FetchReservationsResponse.getDefaultInstance()));

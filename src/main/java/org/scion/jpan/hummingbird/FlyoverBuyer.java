@@ -65,7 +65,7 @@ public final class FlyoverBuyer {
    * retry, whose failed attempt may have bought or redeemed without the answer arriving.
    *
    * @param lookFirst false for a first attempt, which cannot find anything
-   * @throws IOException also if a lookup fails; then nothing is bought or redeemed
+   * @throws IOException also if a lookup fails; then nothing is bought
    */
   Flyover[] buyPath(Path scionPath, int bandwidth, long startTime, int duration, boolean lookFirst)
       throws IOException {
@@ -94,8 +94,6 @@ public final class FlyoverBuyer {
             : Collections.<Marketplace.Reservation>emptyList();
     List<Marketplace.BuyAsset> orders = new ArrayList<>();
     List<Integer> orderSlots = new ArrayList<>(); // The slot of orders.get(n).
-    List<Marketplace.SearchAsset> owned = new ArrayList<>(); // Bought before, to redeem.
-    List<Integer> ownedSlots = new ArrayList<>(); // The slot of owned.get(n).
     for (int n = 0; n < slots.size(); n++) {
       int slot = slots.get(n);
       // The metadata lists two interfaces per link, so AS n first appears at index 2n - 1.
@@ -109,16 +107,18 @@ public final class FlyoverBuyer {
           flyovers[slot] = flyover(ingress, egress, reservation);
           continue;
         }
-        Marketplace.SearchAsset asset =
-            findAsset(
-                marketplace.ownedAssets(isdAs, ingress, egress, bandwidth, startTime, duration),
-                isdAs,
-                ingress,
-                egress,
-                startTime);
+        List<Marketplace.SearchAsset> owned =
+            marketplace.searchAssets(true, isdAs, ingress, egress, bandwidth, startTime, duration);
+        Marketplace.SearchAsset asset = findAsset(owned, startTime);
         if (asset != null) {
-          owned.add(asset);
-          ownedSlots.add(slot);
+          // Bought by an earlier attempt: redeemed over the window it was bought for.
+          flyovers[slot] =
+              redeem(
+                  asset.getAssetId(),
+                  ingress,
+                  egress,
+                  asset.getStartsAt().getSeconds(),
+                  asset.getStopsAt().getSeconds());
           continue;
         }
       }
@@ -128,19 +128,6 @@ public final class FlyoverBuyer {
         orders.add(order);
         orderSlots.add(slot);
       }
-    }
-
-    // Assets an earlier attempt bought: redeemed over the window they were bought for.
-    for (int n = 0; n < owned.size(); n++) {
-      int slot = ownedSlots.get(n);
-      Marketplace.SearchAsset asset = owned.get(n);
-      flyovers[slot] =
-          redeem(
-              asset.getAssetId(),
-              path.getFlyoverIngress(slot),
-              path.getFlyoverEgress(slot),
-              asset.getStartsAt().getSeconds(),
-              asset.getStopsAt().getSeconds());
     }
     if (orders.isEmpty()) {
       return flyovers; // Earlier attempts paid for every AS, or no AS sells a fitting asset.
@@ -184,14 +171,15 @@ public final class FlyoverBuyer {
     return null;
   }
 
-  /** Returns the asset for this AS and interface pair that starts at startTime, or null. */
+  /**
+   * Returns the asset that starts at startTime, or null. The marketplace returns every own asset of
+   * the interface pair that covers the window, also one that starts earlier: that one comes from
+   * another purchase.
+   */
   private static Marketplace.SearchAsset findAsset(
-      List<Marketplace.SearchAsset> assets, long isdAs, int ingress, int egress, long startTime) {
+      List<Marketplace.SearchAsset> assets, long startTime) {
     for (Marketplace.SearchAsset a : assets) {
-      if (a.getIa() == isdAs
-          && a.getIfIdIngress() == ingress
-          && a.getIfIdEgress() == egress
-          && a.getStartsAt().getSeconds() == startTime) {
+      if (a.getStartsAt().getSeconds() == startTime) {
         return a;
       }
     }
@@ -209,33 +197,28 @@ public final class FlyoverBuyer {
   private Flyover redeem(ByteString assetId, int ingress, int egress, long start, long stop)
       throws IOException {
     Marketplace.RedeemAssetResponse reservation = marketplace.redeemAsset(assetId);
-    return flyover(
+    return new Flyover(
         ingress,
         egress,
         reservation.getReservationId(),
         reservation.getBwDataplaneEncoding(),
         start,
-        stop,
-        reservation.getAuthenticationKey());
+        Math.toIntExact(stop - start),
+        reservation.getAuthenticationKey().toByteArray());
   }
 
   /** Returns the flyover of a reservation that an earlier attempt redeemed. */
   private static Flyover flyover(int ingress, int egress, Marketplace.Reservation reservation) {
-    return flyover(
+    long start = reservation.getStartsAt().getSeconds();
+    long stop = reservation.getStopsAt().getSeconds();
+    return new Flyover(
         ingress,
         egress,
         reservation.getReservationId(),
         reservation.getDataplaneEncoding(),
-        reservation.getStartsAt().getSeconds(),
-        reservation.getStopsAt().getSeconds(),
-        reservation.getAuthenticationKey());
-  }
-
-  /** Returns a flyover from what the marketplace sent. */
-  private static Flyover flyover(
-      int ingress, int egress, int resId, int bw, long start, long stop, ByteString ak) {
-    return new Flyover(
-        ingress, egress, resId, bw, start, Math.toIntExact(stop - start), ak.toByteArray());
+        start,
+        Math.toIntExact(stop - start),
+        reservation.getAuthenticationKey().toByteArray());
   }
 
   /**
@@ -249,7 +232,7 @@ public final class FlyoverBuyer {
       long isdAs, int ingress, int egress, int bandwidth, long startTime, int duration)
       throws IOException {
     List<Marketplace.SearchAsset> assets =
-        marketplace.searchAssets(isdAs, ingress, egress, bandwidth, startTime, duration);
+        marketplace.searchAssets(false, isdAs, ingress, egress, bandwidth, startTime, duration);
     Marketplace.SearchAsset cheapest = null;
     long cheapestPrice = Long.MAX_VALUE;
     long cheapestDuration = 0;

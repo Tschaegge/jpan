@@ -61,9 +61,9 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
   // What path was built from, to rebuild it when the SCION path gets new bytes for the same route.
   private volatile Path scionPath;
   private volatile Flyover[] flyovers;
-  // When the first reservation of path expires, in Unix seconds.
+  // When the first of the bought reservations expires, in Unix seconds. It stays when renew()
+  // removes them from path, so that a purchase remains due.
   private volatile long expiry;
-  private boolean expiryLogged; // only buy() and renew(), which never run at the same time
   private volatile boolean sentSinceBought; // set by the first packet written with path
   private volatile boolean opened; // open() is done, so the timer may buy
   // The purchase the timer is trying to make, only used under the lock of renew() and close().
@@ -139,7 +139,6 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
       close();
       throw e;
     }
-    sentSinceBought = false;
     opened = true;
     // Nothing to do until the reservations run low.
     setAlarm(expiry - renewBefore - System.currentTimeMillis() / 1000);
@@ -188,8 +187,8 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
    * reservations expire and buys again with the next packet. Looking at the path with {@link
    * #getPath()} does not count. Without a Hummingbird path yet, as after an open() without a SCION
    * path, it buys as soon as a SCION path appears, as open() would have. A failed purchase keeps
-   * the old path, and {@link #attempt} decides when to try again; after expiry the routers demote
-   * every packet.
+   * the old path, and {@link #attempt} decides when to try again. Flyovers that have expired are
+   * removed from the path.
    */
   private synchronized void renew() {
     if (!isOpen()) {
@@ -197,8 +196,9 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
     }
     long now = System.currentTimeMillis() / 1000;
     boolean due = now >= expiry - renewBefore;
+    Path current = null;
     try {
-      Path current = super.getPath(); // refreshed by the superclass timer
+      current = super.getPath(); // refreshed by the superclass timer
       if (current != null && scionPath != null && !current.equals(scionPath)) {
         if (sameRoute(current, scionPath)) {
           // Ak covers the interfaces and the window, not the SCION hop fields: no purchase.
@@ -208,31 +208,47 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
           due = true; // another route needs flyovers of its own
         }
       }
-      // Without a path the application cannot send, so it buys as soon as there is a SCION path.
-      boolean wanted = sentSinceBought || (path == null && current != null);
-      if (due && wanted && now >= nextAttemptAt) {
+      if (due && wanted(current) && now >= nextAttemptAt) {
         if (attempt(now)) {
           due = false;
         }
+      }
+      if (path != null && now >= expiry && flyovers.length > 0) {
+        // Expired flyovers only get the packets demoted, and about 18 h after their start
+        // ResStartOffset no longer fits its 16 bits (Appendix A.4): send without them.
+        LOG.warn("Hummingbird reservations expired, sending without them until renewed");
+        flyovers = new Flyover[0];
+        path = new HummingbirdRequestPath(scionPath, flyovers, this::onFirstPacket);
       }
     } catch (Exception e) {
       // Not only IOException: any exception that leaves this method skips the alarm below, and
       // renew() never runs again.
       LOG.warn("Renewing the Hummingbird reservations failed: {}", e.toString());
     }
-    if (path != null && now >= expiry && !expiryLogged) {
-      LOG.warn("Hummingbird reservations expired, the routers demote every packet until renewed");
-      expiryLogged = true;
-    }
     // When to run again.
     if (!due) {
       setAlarm(expiry - renewBefore - now); // nothing to do until the reservations run low
-    } else if (sentSinceBought) {
-      // The purchase failed or pauses. At least a second, so that it can never run in a loop.
-      setAlarm(Math.max(1, nextAttemptAt - now));
+    } else if (wanted(current)) {
+      // The purchase failed or pauses. Run again for the next attempt, at least a second from now
+      // so that it can never run in a loop, but not later than the flyovers expire.
+      long next = Math.max(now + 1, nextAttemptAt);
+      if (now < expiry) {
+        next = Math.min(next, expiry);
+      }
+      setAlarm(next - now);
+    } else if (now < expiry) {
+      setAlarm(expiry - now); // nothing to buy, but the flyovers are removed when they expire
     }
-    // Otherwise a purchase is due, but the application has not sent since the last one: no alarm
-    // until getPath() sets it with the next packet.
+    // Otherwise a purchase is due, but the application has not sent since the last one and the
+    // path has no flyovers left: no alarm until the next packet sets it.
+  }
+
+  /**
+   * Returns whether to buy for {@code current}: there is a SCION path, and the application sends or
+   * has no Hummingbird path yet to send with.
+   */
+  private boolean wanted(Path current) {
+    return current != null && (sentSinceBought || path == null);
   }
 
   /**
@@ -248,8 +264,6 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
     }
     try {
       buy(roundStart, attempts > 0); // the first attempt of a window cannot find anything
-
-      sentSinceBought = false;
       roundStart = 0;
       attempts = 0;
       nextAttemptAt = 0;
@@ -292,11 +306,13 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
       return;
     }
     Flyover[] bought = buyer.buyPath(current, bandwidth, start, duration, lookFirst);
-    path = new HummingbirdRequestPath(current, bought, this::onFirstPacket);
+    Path boughtPath = new HummingbirdRequestPath(current, bought, this::onFirstPacket);
+    // Cleared before the path is published: a packet written with it right away sets it again.
+    sentSinceBought = false;
+    path = boughtPath;
     scionPath = current;
     flyovers = bought;
     expiry = expiryOf(bought);
-    expiryLogged = false;
   }
 
   /** When the first of the flyovers expires. Each AS may have rounded the duration up. */
@@ -336,15 +352,15 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
     attempts = 0;
     nextAttemptAt = 0;
     expiry = 0; // as in a new selector: a reopened one buys at once, not when the old ones expire
-    expiryLogged = false;
+    sentSinceBought = false;
     opened = false;
   }
 
   /**
-   * @return the Hummingbird path with the bought flyovers, or the empty SCION path for a
-   *     destination in the own AS; null before {@link #open}, after {@link #close} or if there is
-   *     no path to the destination. Asking does not count as sending, only a packet written with
-   *     the path does.
+   * @return the Hummingbird path with the bought flyovers, without them once they have expired, or
+   *     the empty SCION path for a destination in the own AS; null before {@link #open}, after
+   *     {@link #close} or if there is no path to the destination. Asking does not count as sending,
+   *     only a packet written with the path does.
    */
   @Override
   public Path getPath() {

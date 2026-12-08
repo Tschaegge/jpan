@@ -263,13 +263,8 @@ public class PathSelectorWithRefresh implements PathSelector {
     onPathUpdate();
   }
 
-  /**
-   * Called every time the selector has selected its path: after a refresh, after a reported error
-   * and after a ranking. The path may be the same as before, or null. The selector is locked during
-   * the call, so an implementation must return quickly. The default implementation does nothing.
-   */
   protected void onPathUpdate() {
-    // For subclasses.
+    // Hook for subclasses.
   }
 
   @Override
