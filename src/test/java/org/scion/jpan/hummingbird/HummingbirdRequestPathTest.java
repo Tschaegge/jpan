@@ -15,6 +15,7 @@
 package org.scion.jpan.hummingbird;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.scion.jpan.testutil.TestUtil.fromHex;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -121,7 +122,7 @@ class HummingbirdRequestPathTest {
     // Its bytes are Hummingbird already, wrapping it would convert them a second time.
     HummingbirdRequestPath reserved = new HummingbirdRequestPath(scionPath(), new Flyover[0]);
     assertThrows(
-        IllegalStateException.class, () -> new HummingbirdRequestPath(reserved, new Flyover[0]));
+        IllegalArgumentException.class, () -> new HummingbirdRequestPath(reserved, new Flyover[0]));
   }
 
   /**
@@ -143,6 +144,38 @@ class HummingbirdRequestPathTest {
     assertDoesNotThrow(() -> new HummingbirdRequestPath(tiny4Path(), flyovers));
   }
 
+  /**
+   * Requires ingress 0 at the source and egress 0 at the destination. The hop fields there name
+   * other interfaces, because the path starts and ends inside a longer segment.
+   */
+  @Test
+  void testFirstAndLastHopUseZero() {
+    byte[] raw =
+        fromHex(
+            "00002000" // two hop fields in one segment
+                + "010012346a7f08b9" // construction direction
+                + "003f00050002aaaaaaaaaaaa" // B: ConsIngress 5, ConsEgress 2
+                + "003f00030007bbbbbbbbbbbb"); // C: ConsIngress 3, ConsEgress 7
+    RequestPath path =
+        PackageVisibilityHelper.createDummyPath(
+            ScionUtil.parseIA("1-ff00:0:112"),
+            DST_ISD_AS,
+            new byte[] {127, 0, 0, 1},
+            8080,
+            raw,
+            new InetSocketAddress("127.0.0.1", 31000));
+    Flyover[] flyovers = {
+      new Flyover(0, 2, 1, 100, 0, 60, AK), new Flyover(3, 0, 1, 100, 0, 60, AK)
+    };
+    assertDoesNotThrow(() -> new HummingbirdRequestPath(path, flyovers));
+
+    flyovers[0] = new Flyover(5, 2, 1, 100, 0, 60, AK);
+    Exception e =
+        assertThrows(
+            IllegalArgumentException.class, () -> new HummingbirdRequestPath(path, flyovers));
+    assertEquals("Flyover 0 is for 5>2, the path has 0>2", e.getMessage());
+  }
+
   /** The path bytes the HummingbirdRequestPath writes for one packet of the given length. */
   private static byte[] write(HummingbirdRequestPath path, int packetLength) {
     ByteBuffer buffer = ByteBuffer.allocate(path.getRawPath().length);
@@ -155,7 +188,7 @@ class HummingbirdRequestPathTest {
    * The SCION path 112 -> 110 -> 111 of the packet captured on tiny4: the info and hop fields of
    * HummingbirdExamplePacket.PATH_RAW_HBIRD_112_111, in SCION's format.
    */
-  private static final byte[] TINY4_PATH =
+  static final byte[] TINY4_PATH =
       fromHex(
           "000020800000bbfe6a7f08be0100e85c6a7f08b9003f00010000e3fcf2dbcd93003f000000025d7b73e0d131"
               + "003f00000001c47cf0e2eb51003f00290000a9be1d3a07e6");
@@ -182,14 +215,6 @@ class HummingbirdRequestPathTest {
         8080,
         TINY4_PATH,
         new InetSocketAddress("127.0.0.1", 31000));
-  }
-
-  private static byte[] fromHex(String hex) {
-    byte[] out = new byte[hex.length() / 2];
-    for (int i = 0; i < out.length; i++) {
-      out[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
-    }
-    return out;
   }
 
   private static RequestPath scionPath() {
