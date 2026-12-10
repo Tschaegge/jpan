@@ -31,23 +31,20 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * A path selector that sends with Hummingbird reservations. When the channel connects, it buys a
- * flyover for every AS of the best SCION path in one purchase, and then returns that path as a
- * {@link HummingbirdRequestPath} for every packet. Shortly before the reservations expire, it buys
- * new ones and switches to them. When the superclass picks another SCION path, it buys for it if
- * the route changed, and keeps the flyovers otherwise. Use it with {@code
- * ScionDatagramChannel.newBuilder().pathSelectorForConnect(...)}, or through {@link Factory} for
- * {@code send(buffer, address)} without connect.
- *
- * <p>Purchases run on the selector timer, which all path selectors of the JVM share: while one
- * purchase waits for the marketplace, no other selector refreshes its paths.
+ * Selects the best SCION path and adds Hummingbird flyovers to it. It buys them when it is opened
+ * and renews them before they expire while the application sends. Use it with {@code
+ * ScionDatagramChannel.newBuilder().pathSelectorForConnect(...)}, or with {@link Factory} for
+ * {@code send(buffer, address)}.
  */
 public class HummingbirdPathSelector extends PathSelectorWithRefresh {
 
   private static final Logger LOG = LoggerFactory.getLogger(HummingbirdPathSelector.class);
 
-  /** Seconds a reservation starts before it is bought, see {@link #open}. */
-  private static final int BACKDATE = 10;
+  /**
+   * Seconds a reservation starts before it is bought. Routers check that a reservation has started
+   * without allowing for clock skew (Appendix A.7), which Section 3.2 bounds at 0.5 s.
+   */
+  private static final int BACKDATE = 1;
 
   /** Failed attempts of one purchase before the timer pauses it, see {@link #attempt}. */
   private static final int MAX_ATTEMPTS = 5;
@@ -56,22 +53,21 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
   private final int bandwidth;
   private final int duration;
   private final int renewBefore;
-  // Written by open() and the timer, read by every write() of the channel.
-  private volatile Path path;
-  private volatile boolean sentSinceBought; // set by the first packet written with path
-  // The fields from here to nextAttemptAt are only used under the lock of the selector.
-  // What path was built from, to rebuild it when the SCION path gets new bytes for the same route.
-  private Path scionPath;
+  private volatile Path path; // Used by write() without the lock.
+  private volatile boolean sentSinceBought;
+
+  // Only used under the lock of the selector.
+  private Path scionPath; // what path was built from
   private Flyover[] flyovers;
   // When the first of the bought reservations expires, in Unix seconds. It stays when renew()
   // removes them from path, so that a purchase remains due.
   private long expiry;
   private boolean opened; // open() is done, so the timer may buy
-  // The purchase the timer is trying to make, only used under the lock of renew() and close().
   private long roundStart; // the start of every attempt, so that all ask for one window; 0: none
   private int attempts; // failed attempts of this purchase
   private long nextAttemptAt; // Unix seconds, no attempt before
-  // The next run of renew(). It has a lock of its own, so that getPath() never waits for a
+
+  // The next run of renew(). It has a lock of its own, so that write() never waits for a
   // purchase.
   private final Object alarmLock = new Object();
   private Future<?> alarm;
@@ -83,8 +79,8 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
    * @param bandwidth in kbit/s, for every AS
    * @param duration length of the reservations in seconds
    * @param renewBefore how many seconds before the reservations expire new ones are bought
-   * @throws IllegalArgumentException unless 0 &lt; renewBefore &lt; duration - 10: a reservation
-   *     starts 10 s before it is bought, so a larger value would renew it right away again
+   * @throws IllegalArgumentException unless 0 &lt; renewBefore &lt; duration - 1: a reservation
+   *     starts 1 s before it is bought, so a larger value would renew it right away again
    */
   public static HummingbirdPathSelector create(
       ScionService service,
@@ -286,10 +282,13 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
         nextAttemptAt = now + duration;
         roundStart = 0;
         attempts = 0;
-        LOG.error("Maximum Number of tries exceeded");
       } else {
         nextAttemptAt = now + (1L << (attempts - 1));
       }
+      LOG.warn(
+          "Buying Hummingbird reservations failed, next try in {} s: {}",
+          nextAttemptAt - now,
+          e.toString());
       return false;
     }
   }
@@ -405,7 +404,7 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
      * The parameters are those of {@link HummingbirdPathSelector#create}, without the service,
      * which the channel passes to each selector.
      *
-     * @throws IllegalArgumentException unless 0 &lt; renewBefore &lt; duration - 10, already here
+     * @throws IllegalArgumentException unless 0 &lt; renewBefore &lt; duration - 1, already here
      *     rather than on the first send
      */
     public static PathSelectorFactory create(

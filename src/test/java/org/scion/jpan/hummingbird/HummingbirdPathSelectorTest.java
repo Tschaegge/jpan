@@ -178,15 +178,15 @@ class HummingbirdPathSelectorTest {
   }
 
   /**
-   * 18 s reservations start 10 s back and are renewed 4 s ahead, so the renewal is due 4 s after
-   * the start of the second in which they were bought. Bought at 12.85 s, the start is 2 s and the
+   * 10 s reservations start 1 s back and are renewed 5 s ahead, so the renewal is due 4 s after the
+   * start of the second in which they were bought. Bought at 12.85 s, the start is 11 s and the
    * renewal is due at 16 s. The alarm is set in whole seconds, so it rings up to a second after
    * that: 3 to 5 s after the purchase. Not after 1 s (an expiry never updated) and not only at
-   * expiry (7 s and later).
+   * expiry (8 s and later).
    */
   @Test
   void testRenews() {
-    selector = newSelector(18, 4);
+    selector = newSelector(10, 5);
     int requests = enqueuePurchase();
     enqueuePurchase();
     enqueuePurchase(); // spare, so that a late renewal does not wait for an answer
@@ -201,12 +201,12 @@ class HummingbirdPathSelectorTest {
 
   /**
    * A failed renewal keeps the old path, which is still valid, and the timer tries again a second
-   * later; first it looks for what the failed attempt may have paid. 16 s reservations renewed 4 s
+   * later; first it looks for what the failed attempt may have paid. 10 s reservations renewed 7 s
    * ahead are due 2 to 3 s after open().
    */
   @Test
   void testRenewalFailureKeepsPath() {
-    selector = newSelector(16, 4);
+    selector = newSelector(10, 7);
     int requests = enqueuePurchase();
     marketplace.enqueue(new MockResponse().setResponseCode(503).setBody("{\"code\":\"down\"}"));
     enqueuePurchase(true);
@@ -222,13 +222,13 @@ class HummingbirdPathSelectorTest {
 
   /**
    * A renewal that keeps failing is tried five times, all for the same window, with pauses of 1, 2,
-   * 4 and 8 s in between, and then given up for one reservation duration. 16 s reservations renewed
-   * 4 s ahead are due 2 to 3 s after open(). Every attempt fails at its first call: the first at
+   * 4 and 8 s in between, and then given up for one reservation duration. 10 s reservations renewed
+   * 7 s ahead are due 2 to 3 s after open(). Every attempt fails at its first call: the first at
    * its search, the others at FetchReservations, since a retry first looks for what was paid.
    */
   @Test
   void testRetryPauses() throws Exception {
-    selector = newSelector(16, 4);
+    selector = newSelector(10, 7);
     int requests = enqueuePurchase();
     for (int i = 0; i < 6; i++) { // five failures, and one for an attempt that must not come
       marketplace.enqueue(new MockResponse().setResponseCode(503).setBody("{\"code\":\"down\"}"));
@@ -264,14 +264,14 @@ class HummingbirdPathSelectorTest {
 
   /**
    * The selector renews only while the application sends, which it notices by the first packet
-   * written with each Hummingbird path; the test watches the purchases through the marketplace. 16
-   * s reservations renewed 4 s ahead are due 2 to 3 s after a purchase. Three phases: one packet,
+   * written with each Hummingbird path; the test watches the purchases through the marketplace. 10
+   * s reservations renewed 7 s ahead are due 2 to 3 s after a purchase. Three phases: one packet,
    * so the first renewal happens; nothing sent for 3.5 s, so no renewal although one is due; one
    * packet again, which sets the alarm, so the next purchase follows at once.
    */
   @Test
   void testRenewsOnlyWhileSending() {
-    selector = newSelector(16, 4);
+    selector = newSelector(10, 7);
     int requests = enqueuePurchase();
     enqueuePurchase();
     enqueuePurchase();
@@ -315,15 +315,15 @@ class HummingbirdPathSelectorTest {
 
   /**
    * A renewal that falls due while the superclass has no SCION path buys nothing and does not count
-   * as a purchase: when a path appears again, here on the other route, the selector buys for it. 16
-   * s reservations renewed 4 s ahead are due 2 to 3 s after open().
+   * as a purchase: when a path appears again, here on the other route, the selector buys for it. 10
+   * s reservations renewed 7 s ahead are due 2 to 3 s after open().
    */
   @Test
   void testNoPathWhenRenewalIsDue() {
     // start(), not startPS(): only the mock control service knows both routes.
     nw.close();
     nw = MockNetwork2.start(MockNetwork2.Topology.TINY4, "ASff00_0_112");
-    selector = newSelector(16, 4);
+    selector = newSelector(10, 7);
     int requests = enqueuePurchase();
     enqueuePurchase();
     enqueuePurchase(); // spare, so that a wrong purchase does not wait for an answer
@@ -345,12 +345,12 @@ class HummingbirdPathSelectorTest {
   /**
    * Expired flyovers are removed from the path. An idle selector then offers the path without
    * flyovers and buys nothing, also while the test looks at the path every 100 ms: only packets
-   * count as sending. The next packet buys again. 16 s reservations that start 10 s back expire 5
-   * to 6 s after open().
+   * count as sending. The next packet buys again. 10 s reservations that start 1 s back expire 8 to
+   * 9 s after open().
    */
   @Test
   void testExpiredFlyoversAreRemoved() {
-    selector = newSelector(16, 4);
+    selector = newSelector(10, 7);
     int requests = enqueuePurchase();
     enqueuePurchase();
     enqueuePurchase(); // spare, so that a wrong purchase does not wait for an answer
@@ -358,7 +358,7 @@ class HummingbirdPathSelectorTest {
     int ases = (requests - 1) / 2;
     TestUtil.sleep(3000); // nothing sent
     assertEquals(ases, flyoverCount(selector.getPath()), "removed before they expired");
-    await(5, () -> flyoverCount(selector.getPath()) == 0);
+    await(8, () -> flyoverCount(selector.getPath()) == 0);
     assertEquals(5, selector.getPath().getPathType());
     assertEquals(0, flyoverCount(selector.getPath()), "expired flyovers are still in the path");
     assertEquals(requests, marketplace.getRequestCount(), "no purchase while idle");
@@ -378,7 +378,7 @@ class HummingbirdPathSelectorTest {
     FlyoverBuyer buyer = buyer();
     assertThrows(
         IllegalArgumentException.class,
-        () -> HummingbirdPathSelector.Factory.create(PathPolicy.MIN_HOPS, buyer, 1000, 16, 6));
+        () -> HummingbirdPathSelector.Factory.create(PathPolicy.MIN_HOPS, buyer, 1000, 16, 15));
     PathSelectorFactory factory =
         HummingbirdPathSelector.Factory.create(PathPolicy.MIN_HOPS, buyer, 1000, 16, 4);
     selector =
@@ -416,7 +416,7 @@ class HummingbirdPathSelectorTest {
     assertFalse(sameRoute(path, FlyoverBuyerTest.path(raw, a, 1, b, 2))); // shorter
   }
 
-  /** A renewal needs time between buying and renewing: 0 < renewBefore < duration - 10. */
+  /** A renewal needs time between buying and renewing: 0 < renewBefore < duration - 1. */
   @Test
   void testRenewBeforeChecked() {
     ScionService service = Scion.defaultService();
@@ -425,8 +425,8 @@ class HummingbirdPathSelectorTest {
         () -> HummingbirdPathSelector.create(service, policy, null, 1000, 60, 0));
     assertThrows(
         IllegalArgumentException.class,
-        () -> HummingbirdPathSelector.create(service, policy, null, 1000, 60, 50));
-    HummingbirdPathSelector.create(service, policy, null, 1000, 60, 49).close();
+        () -> HummingbirdPathSelector.create(service, policy, null, 1000, 60, 59));
+    HummingbirdPathSelector.create(service, policy, null, 1000, 60, 58).close();
   }
 
   private static boolean sameRoute(Path a, Path b) {
