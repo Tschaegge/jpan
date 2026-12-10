@@ -475,7 +475,7 @@ class HummingbirdPathSelectorTest {
    * redemption per AS. Reservation IDs count up, so every purchase gets new flyovers.
    *
    * @param retry whether the purchase is a retry, which first looks for what was paid: then no
-   *     reservation, and in front of each search no own asset of the AS
+   *     reservation and no own asset
    * @return the number of requests this purchase makes
    */
   private int enqueuePurchase(boolean retry) {
@@ -486,12 +486,10 @@ class HummingbirdPathSelectorTest {
       marketplace.enqueue(
           FlyoverBuyerTest.protoResponse(
               Marketplace.FetchReservationsResponse.getDefaultInstance()));
+      marketplace.enqueue(FlyoverBuyerTest.found());
     }
     Marketplace.BuyAssetsResponse.Builder bought = Marketplace.BuyAssetsResponse.newBuilder();
     for (int i = 0; i < ases; i++) {
-      if (retry) {
-        marketplace.enqueue(FlyoverBuyerTest.found());
-      }
       marketplace.enqueue(FlyoverBuyerTest.found(FlyoverBuyerTest.asset(i, 1, 1, 0, stopsAt)));
       bought.addAssets(Marketplace.BoughtAsset.getDefaultInstance());
     }
@@ -499,6 +497,6 @@ class HummingbirdPathSelectorTest {
     for (int i = 0; i < ases; i++) {
       marketplace.enqueue(FlyoverBuyerTest.redeemed(i, new byte[16]));
     }
-    return retry ? 3 * ases + 2 : 2 * ases + 1;
+    return retry ? 2 * ases + 3 : 2 * ases + 1;
   }
 }

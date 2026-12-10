@@ -92,10 +92,9 @@ public final class MarketplaceClient {
   }
 
   /**
-   * Returns the assets that support the bandwidth and the time window for the interface pair.
+   * Returns the assets on sale that support the bandwidth and the time window for the interface
+   * pair.
    *
-   * @param owned false for the assets on sale, true for the assets this account bought and has not
-   *     redeemed yet. A purchase whose answer got lost shows up there.
    * @param ingress in travel direction, 0 if the path starts in this AS
    * @param egress in travel direction, 0 if the path ends in this AS
    * @param bandwidth in kbit/s
@@ -104,30 +103,45 @@ public final class MarketplaceClient {
    * @throws IOException if a call fails
    */
   List<Marketplace.SearchAsset> searchAssets(
-      boolean owned,
-      long isdAs,
-      int ingress,
-      int egress,
-      int bandwidth,
-      long startTime,
-      int duration)
+      long isdAs, int ingress, int egress, int bandwidth, long startTime, int duration)
+      throws IOException {
+    return search(
+        Marketplace.SearchAssetsRequest.newBuilder()
+            .setIa(isdAs)
+            .setIfIdIngress(ingress)
+            .setIfIdEgress(egress)
+            .setMinRequiredBw(bandwidth)
+            .setStartsAtLatest(Timestamp.newBuilder().setSeconds(startTime).build())
+            .setStopsAtEarliest(Timestamp.newBuilder().setSeconds(startTime + duration).build()));
+  }
+
+  /**
+   * Returns this account's unredeemed assets in all ASes that cover the whole time window. A retry
+   * finds a purchase whose answer got lost here, so that it does not buy again.
+   *
+   * @param bandwidth in kbit/s, only returns assets with at least this bandwidth
+   * @param startTime in Unix seconds
+   * @param duration in seconds
+   * @throws IOException if a call fails
+   */
+  List<Marketplace.SearchAsset> searchOwnedAssets(int bandwidth, long startTime, int duration)
+      throws IOException {
+    return search(
+        Marketplace.SearchAssetsRequest.newBuilder()
+            .setOwned(true)
+            .setMinRequiredBw(bandwidth)
+            .setStartsAtLatest(Timestamp.newBuilder().setSeconds(startTime).build())
+            .setStopsAtEarliest(Timestamp.newBuilder().setSeconds(startTime + duration).build()));
+  }
+
+  /** Sends a search and reads every page of the answer, at most MAX_PAGES. */
+  private List<Marketplace.SearchAsset> search(Marketplace.SearchAssetsRequest.Builder request)
       throws IOException {
     List<Marketplace.SearchAsset> assets = new ArrayList<>();
     for (int page = 0; page < MAX_PAGES; page++) {
-      byte[] request =
-          Marketplace.SearchAssetsRequest.newBuilder()
-              .setOwned(owned)
-              .setIa(isdAs)
-              .setIfIdIngress(ingress)
-              .setIfIdEgress(egress)
-              .setMinRequiredBw(bandwidth)
-              .setStartsAtLatest(Timestamp.newBuilder().setSeconds(startTime).build())
-              .setStopsAtEarliest(Timestamp.newBuilder().setSeconds(startTime + duration).build())
-              .setPage(page)
-              .build()
-              .toByteArray();
+      byte[] body = request.setPage(page).build().toByteArray();
       Marketplace.SearchAssetsResponse response =
-          Marketplace.SearchAssetsResponse.parseFrom(post("SearchAssets", request));
+          Marketplace.SearchAssetsResponse.parseFrom(post("SearchAssets", body));
       assets.addAll(response.getAssetsList());
       if (!response.getHasMore()) {
         return assets;
@@ -198,10 +212,10 @@ public final class MarketplaceClient {
   }
 
   /**
-   * The reservations of this account, in all ASes, that have the bandwidth for the whole time
-   * window. A redemption whose answer got lost shows up here.
+   * Returns this account's reservations in all ASes that cover the whole time window. A retry finds
+   * a redemption whose answer got lost here, so that it does not buy again.
    *
-   * @param bandwidth in kbit/s, not a codepoint
+   * @param bandwidth in kbit/s, only returns reservations with at least this bandwidth
    * @param startTime absolute Unix seconds
    * @param duration length of the time window in seconds
    */

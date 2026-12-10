@@ -76,7 +76,7 @@ class MarketplaceClientTest {
     long ia112 = ScionUtil.parseIA("1-ff00:0:112");
 
     List<Marketplace.SearchAsset> assets =
-        client(MARKETPLACE_CERT).searchAssets(false, ia112, 0, 1, 1000, 1793705366L, 10);
+        client(MARKETPLACE_CERT).searchAssets(ia112, 0, 1, 1000, 1793705366L, 10);
     assertEquals(1, assets.size());
     assertEquals(ia112, assets.get(0).getIa());
     assertEquals(1000000, assets.get(0).getBandwidth());
@@ -150,7 +150,7 @@ class MarketplaceClientTest {
     Marketplace.BuyAssetsRequest order =
         Marketplace.BuyAssetsRequest.parseFrom(fromHex(BUY_REQUEST));
     MarketplaceClient client = client(MARKETPLACE_CERT);
-    client.searchAssets(false, ScionUtil.parseIA("1-ff00:0:112"), 0, 1, 1000, 1793705366L, 10);
+    client.searchAssets(ScionUtil.parseIA("1-ff00:0:112"), 0, 1, 1000, 1793705366L, 10);
 
     assertThrows(
         IOException.class, () -> client.buyAssets(order.getAssetsList(), order.getMaxPrice()));
@@ -209,6 +209,25 @@ class MarketplaceClientTest {
     assertFalse(sent.hasIa() || sent.hasIngressId() || sent.hasEgressId());
   }
 
+  /** One search for the whole path: owned, bandwidth and window, no AS and no interfaces. */
+  @Test
+  void testSearchOwnedAssets() throws Exception {
+    start(MARKETPLACE_CERT);
+    server.enqueue(protoResponse(""));
+
+    assertTrue(client(MARKETPLACE_CERT).searchOwnedAssets(1000, 1793705366L, 10).isEmpty());
+
+    RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
+    assertEquals("/proto.hummingbird.v1.MarketplaceService/SearchAssets", request.getPath());
+    Marketplace.SearchAssetsRequest sent =
+        Marketplace.SearchAssetsRequest.parseFrom(request.getBody().readByteArray());
+    assertTrue(sent.getOwned());
+    assertEquals(1000, sent.getMinRequiredBw());
+    assertEquals(1793705366L, sent.getStartsAtLatest().getSeconds());
+    assertEquals(1793705376L, sent.getStopsAtEarliest().getSeconds());
+    assertFalse(sent.hasIa() || sent.hasIfIdIngress() || sent.hasIfIdEgress());
+  }
+
   private static MockResponse protoResponse(String hex) {
     return new MockResponse()
         .addHeader("Content-Type", "application/proto")
@@ -253,8 +272,7 @@ class MarketplaceClientTest {
               .build();
       server.enqueue(protoResponse(okio.ByteString.of(page.toByteArray()).hex()));
     }
-    assertEquals(
-        2, client(MARKETPLACE_CERT).searchAssets(false, 1, 0, 1, 1000, 1793705366L, 10).size());
+    assertEquals(2, client(MARKETPLACE_CERT).searchAssets(1, 0, 1, 1000, 1793705366L, 10).size());
     for (int page = 0; page < 2; page++) {
       byte[] body = server.takeRequest(2, TimeUnit.SECONDS).getBody().readByteArray();
       assertEquals(page, Marketplace.SearchAssetsRequest.parseFrom(body).getPage());
@@ -275,7 +293,7 @@ class MarketplaceClientTest {
       server.enqueue(protoResponse(okio.ByteString.of(page.toByteArray()).hex()));
     }
     List<Marketplace.SearchAsset> assets =
-        client(MARKETPLACE_CERT).searchAssets(false, 1, 0, 1, 1000, 1793705366L, 10);
+        client(MARKETPLACE_CERT).searchAssets(1, 0, 1, 1000, 1793705366L, 10);
     assertEquals(MarketplaceClient.MAX_PAGES, assets.size());
     assertEquals(MarketplaceClient.MAX_PAGES, server.getRequestCount());
   }
