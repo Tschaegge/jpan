@@ -61,8 +61,8 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
   private Flyover[] flyovers;
   private long expiry; // Unix seconds
   private boolean opened; // open() is done
-  private long roundStart; // window start of the purchase being tried; 0: none
-  private int attempts;
+  private long roundStart; // window start of the purchase being tried
+  private int attempts; // failed attempts of that purchase; 0: the next attempt starts a new window
   private long nextAttemptAt; // Unix seconds
 
   // Own lock, so that write() never waits for a purchase.
@@ -280,20 +280,17 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
    * have paid for without the answer arriving.
    */
   private void attempt(Path current, long now) {
-    if (roundStart == 0) {
+    if (attempts == 0) {
       roundStart = now - BACKDATE;
     }
     try {
       // The first attempt of a window cannot find anything.
       buy(current, roundStart, attempts > 0);
-      roundStart = 0;
       attempts = 0;
-      nextAttemptAt = 0;
     } catch (Exception e) {
       attempts++;
       if (attempts >= MAX_ATTEMPTS) {
         nextAttemptAt = now + duration;
-        roundStart = 0;
         attempts = 0;
       } else {
         nextAttemptAt = now + (1L << (attempts - 1));
@@ -370,11 +367,9 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
     path = null;
     scionPath = null;
     flyovers = null;
-    roundStart = 0;
     attempts = 0;
     nextAttemptAt = 0;
     expiry = 0; // as in a new selector: a reopened one buys at once, not when the old ones expire
-    sentSinceBought = false;
     opened = false;
   }
 
