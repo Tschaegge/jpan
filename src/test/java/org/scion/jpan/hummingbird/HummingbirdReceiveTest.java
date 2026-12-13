@@ -25,6 +25,7 @@ import org.scion.jpan.Scion;
 import org.scion.jpan.ScionDatagramChannel;
 import org.scion.jpan.ScionSocketOptions;
 import org.scion.jpan.ScionUtil;
+import org.scion.jpan.Scmp;
 import org.scion.jpan.testutil.HummingbirdExamplePacket;
 import org.scion.jpan.testutil.MockDatagramChannel;
 
@@ -57,6 +58,17 @@ class HummingbirdReceiveTest {
     for (int extHdr : new int[] {200, 201}) {
       receive(extHdr, new byte[147]); // the data is only skipped, never read
     }
+  }
+
+  /**
+   * The channel turns an SCMP "destination unreachable" into an exception with the error as text.
+   * That text must also work for an error that arrived on a Hummingbird path.
+   */
+  @Test
+  void testScmpErrorAsText() throws IOException {
+    Path reply = receive(null);
+    Scmp.ErrorMessage error = Scmp.Error1Message.create(Scmp.TypeCode.TYPE_1_CODE_0, reply);
+    assertTrue(error.toString().contains("reportedBy="));
   }
 
   private static Path receive(byte[] option) throws IOException {

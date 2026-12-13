@@ -15,6 +15,7 @@
 package org.scion.jpan;
 
 import java.nio.ByteBuffer;
+import org.scion.jpan.internal.header.HeaderConstants;
 
 public class Scmp {
 
@@ -329,11 +330,11 @@ public class Scmp {
       // of the SCMP message.
       // The actual destination port/address may be in the "cause", but especially the port
       // (in the UDP overlay) may have been cut off.
-      return super.toString()
-          + ";reportedBy="
-          + getPath().getRemoteSocketAddress()
-          + ";path="
-          + ScionUtil.toStringPath(getPath().getRawPath());
+      String text = super.toString() + ";reportedBy=" + getPath().getRemoteSocketAddress();
+      if (getPath().getPathType() == HeaderConstants.PathTypes.HUMMINGBIRD.code()) {
+        return text; // toStringPath() reads the SCION layout only.
+      }
+      return text + ";path=" + ScionUtil.toStringPath(getPath().getRawPath());
     }
   }
 
