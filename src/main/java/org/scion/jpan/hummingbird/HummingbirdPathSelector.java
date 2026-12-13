@@ -319,12 +319,11 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
     if (current == null) {
       return;
     }
-    // For a destination in the own AS this is an empty array, without a call to the marketplace.
-    // Then expiryOf() is Long.MAX_VALUE, so a renewal is never due.
     Flyover[] bought = buyer.buyPath(current, bandwidth, start, duration, lookFirst);
     long end = expiryOf(bought);
-    if (bought.length > 0 && end == Long.MAX_VALUE) {
-      // No AS had a fitting asset. Ask again when reservations bought now would be about to expire.
+    if (end == Long.MAX_VALUE) {
+      // Nothing bought: no AS had a fitting asset, or the destination is in the own AS. Ask again
+      // when reservations bought now would be about to expire.
       bought = new Flyover[0]; // none, so that follow() does not report them as expired
       end = start + duration;
     }
