@@ -22,8 +22,11 @@ import java.util.Collections;
 import java.util.List;
 import org.scion.jpan.Path;
 import org.scion.jpan.PathMetadata;
+import org.scion.jpan.ScionUtil;
 import org.scion.jpan.internal.header.HummingbirdPathRaw;
 import org.scion.jpan.proto.hummingbird.Marketplace;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Buys flyovers for SCION paths from a Hummingbird marketplace. For every AS on a path, it buys a
@@ -31,6 +34,8 @@ import org.scion.jpan.proto.hummingbird.Marketplace;
  * for that AS.
  */
 public final class FlyoverBuyer {
+
+  private static final Logger LOG = LoggerFactory.getLogger(FlyoverBuyer.class);
 
   private final MarketplaceClient marketplace;
   private final long maxPrice;
@@ -122,9 +127,12 @@ public final class FlyoverBuyer {
       }
       Marketplace.BuyAsset order =
           chooseOrder(isdAs, ingress, egress, bandwidth, startTime, duration);
-      if (order != null) { // An AS without a fitting asset gets no flyover.
+      if (order != null) {
         orders.add(order);
         orderSlots.add(slot);
+      } else {
+        LOG.warn(
+            "No fitting Hummingbird asset at {}, so no flyover there", ScionUtil.toStringIA(isdAs));
       }
     }
     if (orders.isEmpty()) {

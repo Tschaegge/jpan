@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.scion.jpan.Path;
 import org.scion.jpan.PathPolicy;
 import org.scion.jpan.Scion;
+import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionService;
 import org.scion.jpan.ScionSocketAddress;
 import org.scion.jpan.ScionUtil;
@@ -116,6 +117,27 @@ class HummingbirdPathSelectorTest {
     assertFalse(selector.isOpen());
   }
 
+  /** A failed path lookup makes open() throw too, and the selector can be opened again. */
+  @Test
+  void testOpenFailsAtLookup() {
+    AtomicBoolean down = new AtomicBoolean(true);
+    PathPolicy failing =
+        paths -> {
+          if (down.get()) {
+            throw new ScionRuntimeException("down");
+          }
+          return policy.filter(paths);
+        };
+    selector =
+        HummingbirdPathSelector.create(Scion.defaultService(), failing, buyer(), 1000, 60, 20);
+    assertThrows(ScionRuntimeException.class, () -> selector.open(REMOTE));
+    assertFalse(selector.isOpen(), "half open after a failed lookup");
+    down.set(false);
+    enqueuePurchase();
+    selector.open(REMOTE);
+    assertEquals(5, selector.getPath().getPathType());
+  }
+
   /**
    * A destination in the own AS has no border router on the way: open() buys nothing, and the
    * channel gets the empty SCION path, also later when the timer has looked at it.
@@ -137,7 +159,7 @@ class HummingbirdPathSelectorTest {
   /**
    * close() forgets the reservations it threw away. Reopened at a moment without a path, the
    * selector buys as soon as a path appears, as open() would have, not only when the discarded
-   * reservations would have run low, 570 s later here.
+   * reservations would have been about to expire, 570 s later here.
    */
   @Test
   void testReopenWithoutPathBuysWhenPathAppears() {
@@ -291,9 +313,9 @@ class HummingbirdPathSelectorTest {
 
   /**
    * When the superclass switches to another route, onPathUpdate() wakes renew(), which buys for the
-   * new route at once, not only when the old reservations run low, minutes later with 600 s
-   * reservations. The mock tiny4 has two links from 112 to 110, so two routes to 111; the policy
-   * swaps them on demand.
+   * new route at once, not only when the old reservations are about to expire, minutes later with
+   * 600 s reservations. The mock tiny4 has two links from 112 to 110, so two routes to 111; the
+   * policy swaps them on demand.
    */
   @Test
   void testRouteChangeBuys() {
@@ -311,6 +333,58 @@ class HummingbirdPathSelectorTest {
     await(4, () -> selector.getPath() != first);
     assertEquals(2 * requests, marketplace.getRequestCount(), "bought for the new route");
     assertFalse(HummingbirdPathSelector.sameRoute(first, selector.getPath()), "the new route");
+  }
+
+  /**
+   * A failed purchase for a new route does not keep the selector on the old one: it sends on the
+   * new route without flyovers, and the timer buys them a second later.
+   */
+  @Test
+  void testRouteChangeFollowsWhenPurchaseFails() {
+    // start(), not startPS(): only the mock control service knows both routes.
+    nw.close();
+    nw = MockNetwork2.start(MockNetwork2.Topology.TINY4, "ASff00_0_112");
+    selector = newSelector(600, 20);
+    enqueuePurchase();
+    selector.open(REMOTE);
+    Path first = send(); // the application sends, so the new route is worth buying for
+    marketplace.enqueue(new MockResponse().setResponseCode(503).setBody("{\"code\":\"down\"}"));
+    swapped.set(true);
+    selector.refresh();
+    await(4, () -> selector.getPath() != first);
+    assertFalse(sameRoute(first, selector.getPath()), "still on the old route");
+    assertEquals(5, selector.getPath().getPathType());
+    assertEquals(0, flyoverCount(selector.getPath()), "flyovers of the old route");
+
+    enqueuePurchase(true);
+    await(4, () -> flyoverCount(selector.getPath()) > 0);
+    assertTrue(flyoverCount(selector.getPath()) > 0, "no second attempt within 4 s");
+  }
+
+  /**
+   * An idle selector buys nothing for a new route, but still follows the superclass to it, without
+   * flyovers. The next packet uses the new route and buys for it.
+   */
+  @Test
+  void testRouteChangeFollowsWhileIdle() {
+    // start(), not startPS(): only the mock control service knows both routes.
+    nw.close();
+    nw = MockNetwork2.start(MockNetwork2.Topology.TINY4, "ASff00_0_112");
+    selector = newSelector(600, 20);
+    int requests = enqueuePurchase();
+    selector.open(REMOTE);
+    Path first = selector.getPath(); // nothing sent
+    swapped.set(true);
+    selector.refresh();
+    await(4, () -> selector.getPath() != first);
+    assertFalse(sameRoute(first, selector.getPath()), "still on the old route");
+    assertEquals(0, flyoverCount(selector.getPath()), "flyovers of the old route");
+    assertEquals(requests, marketplace.getRequestCount(), "bought while idle");
+
+    enqueuePurchase();
+    send(); // the first packet on the new route
+    await(4, () -> flyoverCount(selector.getPath()) > 0);
+    assertTrue(flyoverCount(selector.getPath()) > 0, "no purchase for the new route");
   }
 
   /**
@@ -367,6 +441,24 @@ class HummingbirdPathSelectorTest {
     await(5, () -> flyoverCount(selector.getPath()) > 0);
     assertEquals(ases, flyoverCount(selector.getPath()), "bought again once sending");
     assertEquals(2 * requests, marketplace.getRequestCount());
+  }
+
+  /**
+   * A purchase that finds no asset at any AS is no error: the selector sends without flyovers. It
+   * asks again when reservations bought then would have been about to expire. 10 s reservations
+   * renewed 7 s ahead are due 2 to 3 s after open().
+   */
+  @Test
+  void testNothingToBuyAsksAgain() {
+    selector = newSelector(10, 7);
+    enqueueNoAssets();
+    selector.open(REMOTE);
+    assertEquals(5, selector.getPath().getPathType());
+    assertEquals(0, flyoverCount(selector.getPath()), "flyovers without an asset");
+    enqueuePurchase();
+    send(); // the application sends, so the selector asks again
+    await(5, () -> flyoverCount(selector.getPath()) > 0);
+    assertTrue(flyoverCount(selector.getPath()) > 0, "never asked again");
   }
 
   /**
@@ -429,6 +521,19 @@ class HummingbirdPathSelectorTest {
     HummingbirdPathSelector.create(service, policy, null, 1000, 60, 58).close();
   }
 
+  /** A duration above 65535 s does not fit a flyover, so nothing could ever be bought for it. */
+  @Test
+  void testDurationChecked() {
+    ScionService service = Scion.defaultService();
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> HummingbirdPathSelector.create(service, policy, null, 1000, 65536, 600));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> HummingbirdPathSelector.Factory.create(policy, null, 1000, 65536, 600));
+    HummingbirdPathSelector.create(service, policy, null, 1000, 65535, 600).close();
+  }
+
   private static boolean sameRoute(Path a, Path b) {
     return HummingbirdPathSelector.sameRoute(a, b);
   }
@@ -463,6 +568,15 @@ class HummingbirdPathSelectorTest {
   private FlyoverBuyer buyer() {
     MarketplaceClient client = new MarketplaceClient(marketplace.url("/").toString(), "test-jwt");
     return new FlyoverBuyer(client, 100000);
+  }
+
+  /** Answers for one purchase that finds nothing to buy: an empty search per AS. */
+  private void enqueueNoAssets() {
+    Path scionPath = PathPolicy.MIN_HOPS.filter(Scion.defaultService().getPaths(REMOTE)).get(0);
+    int ases = scionPath.getMetadata().getInterfaces().size() / 2 + 1;
+    for (int i = 0; i < ases; i++) {
+      marketplace.enqueue(FlyoverBuyerTest.found());
+    }
   }
 
   /** {@link #enqueuePurchase(boolean)} for a first attempt, which buys without looking. */
