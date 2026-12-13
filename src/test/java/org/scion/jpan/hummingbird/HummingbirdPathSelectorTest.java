@@ -285,6 +285,38 @@ class HummingbirdPathSelectorTest {
   }
 
   /**
+   * The renewal after one that needed a second attempt is a new purchase: it buys without looking
+   * first, for a new window. 10 s reservations renewed 7 s ahead are due 2 to 3 s after a purchase.
+   */
+  @Test
+  void testRenewalAfterRetryIsNew() throws Exception {
+    selector = newSelector(10, 7);
+    int requests = enqueuePurchase();
+    marketplace.enqueue(new MockResponse().setResponseCode(503).setBody("{\"code\":\"down\"}"));
+    int retry = enqueuePurchase(true);
+    enqueuePurchase();
+    enqueuePurchase(); // spare, so that a wrong renewal does not wait for an answer
+    selector.open(REMOTE);
+    Path first = send(); // the application sends, so the selector renews
+    for (int i = 0; i < requests; i++) {
+      marketplace.takeRequest(); // the purchase of open()
+    }
+    RecordedRequest failed = marketplace.takeRequest(5, TimeUnit.SECONDS);
+    assertNotNull(failed, "no renewal");
+    long window = startsAtLatest(failed);
+    for (int i = 0; i < retry; i++) {
+      assertNotNull(marketplace.takeRequest(3, TimeUnit.SECONDS), "no second attempt");
+    }
+    await(2, () -> selector.getPath() != first);
+    send(); // with the renewed path, so the selector renews again
+
+    RecordedRequest next = marketplace.takeRequest(5, TimeUnit.SECONDS);
+    assertNotNull(next, "no renewal after the retried one");
+    assertEquals(SERVICE + "SearchAssets", next.getPath(), "the next renewal looks first");
+    assertTrue(startsAtLatest(next) > window, "the next renewal asks for the old window");
+  }
+
+  /**
    * The selector renews only while the application sends, which it notices by the first packet
    * written with each Hummingbird path; the test watches the purchases through the marketplace. 10
    * s reservations renewed 7 s ahead are due 2 to 3 s after a purchase. Three phases: one packet,
@@ -543,6 +575,12 @@ class HummingbirdPathSelectorTest {
     HummingbirdPathRaw raw = HummingbirdPathRaw.create(ByteBuffer.wrap(path.getRawPath()));
     int lines = raw.getSegLen(0) + raw.getSegLen(1) + raw.getSegLen(2);
     return (lines - 3 * raw.getHopFieldCount()) / 2;
+  }
+
+  /** The window start a search asks for. */
+  private static long startsAtLatest(RecordedRequest search) throws IOException {
+    byte[] body = search.getBody().readByteArray();
+    return Marketplace.SearchAssetsRequest.parseFrom(body).getStartsAtLatest().getSeconds();
   }
 
   /** Waits until done, at most the given seconds. The test asserts the result afterwards. */
