@@ -36,7 +36,9 @@ public class HummingbirdRequestPath extends RequestPath {
   private volatile boolean written;
 
   /**
-   * Turns a SCION path into a Hummingbird path that sends with the given reservations.
+   * Turns a SCION path into a Hummingbird path that sends with the given reservations. Writing a
+   * packet throws an IllegalArgumentException while a flyover has not started by the local clock or
+   * started more than 65535 s ago (Appendix A.4).
    *
    * @param scionPath a {@link RequestPath} from JPAN's path lookup
    * @param flyovers one slot per hop field, slot 0 is the local AS. null where there is no

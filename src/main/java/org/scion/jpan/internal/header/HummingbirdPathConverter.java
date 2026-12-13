@@ -142,7 +142,7 @@ public class HummingbirdPathConverter {
     segLen[p.getSegmentIndex(hopIndex)] += FLYOVER_EXTRA;
 
     // Write the new path front to back: 8 more bytes than the input, inserted after the SCION part
-    // of the hop field. CurrHF unchanged, like the reference: a sender's path has CurrHF 0.
+    // of the hop field. CurrHF stays unchanged: a sender's path has CurrHF 0.
     int cut = hopOffset + HOP_FIELD_LEN;
     ByteBuffer bb = ByteBuffer.allocate(input.length + FLYOVER_FIELD_LEN - HOP_FIELD_LEN);
     bb.putInt(metaHeaderFirstWord(p.getCurrINF(), p.getCurrHF(), segLen));

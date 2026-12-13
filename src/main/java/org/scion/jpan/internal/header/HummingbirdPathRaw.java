@@ -158,8 +158,7 @@ public class HummingbirdPathRaw {
    *
    * <p>A peering link also joins two segments, but is not a crossover: the two hop fields belong to
    * two different ASes and each is a real traversal, so both are reported as 0 and both may carry a
-   * flyover. The destination's hop field is never reported as +1 either. Both rules follow the
-   * reference's {@code IsCrossOver}.
+   * flyover. The destination's hop field is never reported as +1 either.
    *
    * @return -1 for the last hop field of an earlier segment, +1 for the first hop field of a later
    *     segment, 0 otherwise. Only a -1 hop field may carry a flyover at a crossover (Appendix
