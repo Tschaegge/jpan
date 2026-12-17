@@ -133,7 +133,7 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
     }
     try {
       super.open(remote);
-      buy(super.getPath(), System.currentTimeMillis() / 1000 - BACKDATE, false);
+      buy(super.getPath(), now() - BACKDATE, false);
     } catch (IOException e) {
       close();
       throw new UncheckedIOException(e);
@@ -142,7 +142,12 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
       throw e;
     }
     opened = true;
-    setNextAlarm(System.currentTimeMillis() / 1000, super.getPath());
+    renew(); // Sets the alarm and removes flyovers that expired during a slow purchase.
+  }
+
+  /** Returns the time in Unix seconds. The test replaces it. */
+  long now() {
+    return System.currentTimeMillis() / 1000;
   }
 
   /** Runs {@link #renew} once after the given number of seconds. Replaces any alarm set before. */
@@ -183,15 +188,19 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
     if (!isOpen()) {
       return; // closed while this run waited for the lock
     }
-    long now = System.currentTimeMillis() / 1000;
-    Path current = super.getPath(); // refreshed by the superclass timer
+    Path current = super.getPath();
+    if (current == null) {
+      return; // onPathUpdate() wakes us when a path returns.
+    }
+    long now = now();
     try {
-      if (current != null && scionPath != null && !sameRoute(current, scionPath)) {
+      if (scionPath != null && !sameRoute(current, scionPath)) {
         expiry = 0; // nothing is bought for another route: as in a new selector, buy at once
       }
 
-      if (now >= nextPurchaseAt(current)) {
+      if (now >= nextPurchaseAt()) {
         attempt(current, now);
+        now = now(); // The purchase took time.
       }
 
       // After the purchase, not before: until then a route that still works keeps its flyovers.
@@ -200,7 +209,7 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
       // Any exception that leaves this method skips the alarm below, and renew() never runs again.
       LOG.warn("Renewing the Hummingbird reservations failed: {}", e.toString());
     }
-    setNextAlarm(now, current);
+    setNextAlarm(now);
   }
 
   /**
@@ -208,7 +217,7 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
    * as they were bought for that route and have not expired.
    */
   private void follow(Path current, long now) {
-    if (current == null || scionPath == null) {
+    if (scionPath == null) {
       return;
     }
 
@@ -239,16 +248,16 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
   }
 
   /** Returns the earliest purchase time, or Long.MAX_VALUE while waiting for an event. */
-  private long nextPurchaseAt(Path current) {
-    if (current == null || (scionPath != null && !sentSinceBought)) {
+  private long nextPurchaseAt() {
+    if (scionPath != null && !sentSinceBought) {
       return Long.MAX_VALUE;
     }
     return Math.max(expiry - renewBefore, nextAttemptAt);
   }
 
   /** Sets the alarm to buy or to remove expired flyovers, whichever is due first. */
-  private void setNextAlarm(long now, Path current) {
-    long next = nextPurchaseAt(current);
+  private void setNextAlarm(long now) {
+    long next = nextPurchaseAt();
     if (now < expiry) {
       next = Math.min(next, expiry);
     }
@@ -270,6 +279,7 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
       buy(current, roundStart, attempts > 0);
       attempts = 0;
     } catch (Exception e) {
+      now = now(); // The pause counts from the failure, not from the start of the attempt.
       if (attempts < RETRY_DELAYS.length) {
         nextAttemptAt = now + RETRY_DELAYS[attempts];
         attempts++;

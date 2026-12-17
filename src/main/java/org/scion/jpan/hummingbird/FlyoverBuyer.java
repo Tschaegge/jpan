@@ -33,7 +33,7 @@ import org.slf4j.LoggerFactory;
  * slice of the cheapest fitting asset and redeems it for a flyover, if there are any fitting assets
  * for that AS.
  */
-public final class FlyoverBuyer {
+public class FlyoverBuyer {
 
   private static final Logger LOG = LoggerFactory.getLogger(FlyoverBuyer.class);
 
@@ -107,22 +107,8 @@ public final class FlyoverBuyer {
       long isdAs = interfaces.get(n == 0 ? 0 : 2 * n - 1).getIsdAs();
       int ingress = path.getFlyoverIngress(slot);
       int egress = path.getFlyoverEgress(slot);
-      Marketplace.Reservation reservation =
-          findReservation(reservations, isdAs, ingress, egress, startTime);
-      if (reservation != null) {
-        flyovers[slot] = toFlyover(ingress, egress, reservation);
-        continue;
-      }
-      Marketplace.SearchAsset asset = findAsset(owned, isdAs, ingress, egress, startTime);
-      if (asset != null) {
-        // Bought by an earlier attempt: redeemed over the window it was bought for.
-        flyovers[slot] =
-            redeem(
-                asset.getAssetId(),
-                ingress,
-                egress,
-                asset.getStartsAt().getSeconds(),
-                asset.getStopsAt().getSeconds());
+      flyovers[slot] = recoverFlyover(reservations, owned, isdAs, ingress, egress, startTime);
+      if (flyovers[slot] != null) {
         continue;
       }
       Marketplace.BuyAsset order =
@@ -155,28 +141,24 @@ public final class FlyoverBuyer {
     return flyovers;
   }
 
-  /** Returns the reservation for this AS and interface pair that starts at startTime, or null. */
-  private static Marketplace.Reservation findReservation(
+  /** Reuses a reservation or redeems an asset already paid for. Returns null if neither fits. */
+  private Flyover recoverFlyover(
       List<Marketplace.Reservation> reservations,
+      List<Marketplace.SearchAsset> owned,
       long isdAs,
       int ingress,
       int egress,
-      long startTime) {
+      long startTime)
+      throws IOException {
     for (Marketplace.Reservation r : reservations) {
       if (r.getIa() == isdAs
           && r.getIngressId() == ingress
           && r.getEgressId() == egress
           && r.getStartsAt().getSeconds() == startTime) {
-        return r;
+        return toFlyover(r);
       }
     }
-    return null;
-  }
-
-  /** Returns the own asset for this AS and interface pair that starts at startTime, or null. */
-  private static Marketplace.SearchAsset findAsset(
-      List<Marketplace.SearchAsset> assets, long isdAs, int ingress, int egress, long startTime) {
-    for (Marketplace.SearchAsset a : assets) {
+    for (Marketplace.SearchAsset a : owned) {
       // A missing interface reads as 0, like the 0 of a path that starts or ends in this AS.
       if (a.getIa() == isdAs
           && a.hasIfIdIngress()
@@ -184,7 +166,12 @@ public final class FlyoverBuyer {
           && a.hasIfIdEgress()
           && a.getIfIdEgress() == egress
           && a.getStartsAt().getSeconds() == startTime) {
-        return a;
+        return redeem(
+            a.getAssetId(),
+            ingress,
+            egress,
+            a.getStartsAt().getSeconds(),
+            a.getStopsAt().getSeconds());
       }
     }
     return null;
@@ -212,12 +199,12 @@ public final class FlyoverBuyer {
   }
 
   /** Converts a reservation that an earlier attempt redeemed into a flyover. */
-  private static Flyover toFlyover(int ingress, int egress, Marketplace.Reservation reservation) {
+  private static Flyover toFlyover(Marketplace.Reservation reservation) {
     long start = reservation.getStartsAt().getSeconds();
     long stop = reservation.getStopsAt().getSeconds();
     return new Flyover(
-        ingress,
-        egress,
+        reservation.getIngressId(),
+        reservation.getEgressId(),
         reservation.getReservationId(),
         reservation.getDataplaneEncoding(),
         start,
