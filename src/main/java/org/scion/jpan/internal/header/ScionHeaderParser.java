@@ -523,10 +523,8 @@ public class ScionHeaderParser {
     if (path.length != hopsStart + lines * HummingbirdPathRaw.LINE_LEN) {
       return "Hummingbird path length does not match its meta header";
     }
-    // Walk the hop fields segment by segment, 3 lines each or 5 with a flyover. Each SegLen is the
-    // length of its own segment (Appendix A.1), so its hop fields must fill it exactly: the sum of
-    // all lines alone would let a hop field cross a segment boundary. CurrHF must point at the
-    // start of a hop field.
+    // Walk the hop fields segment by segment, 3 lines each or 5 with a flyover. CurrHF must point
+    // at the start of one.
     int currHf = ByteUtil.readInt(meta, 2, 8);
     boolean currHfFound = false;
     int line = 0;

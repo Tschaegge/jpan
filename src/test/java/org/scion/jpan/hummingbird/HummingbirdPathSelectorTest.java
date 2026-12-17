@@ -437,13 +437,14 @@ class HummingbirdPathSelectorTest {
     Path first = send(); // the application sends, so a renewal is wanted
     noPaths.set(true);
     selector.refresh();
+    assertNull(selector.getPath(), "a path although the superclass has none");
     TestUtil.sleep(3500); // the renewal falls due without a SCION path
     assertEquals(requests, marketplace.getRequestCount(), "bought without a path");
 
     swapped.set(true);
     noPaths.set(false);
     selector.refresh();
-    await(4, () -> selector.getPath() != first);
+    await(4, () -> selector.getPath() != null);
     assertEquals(2 * requests, marketplace.getRequestCount(), "bought once a path appeared");
     assertFalse(HummingbirdPathSelector.sameRoute(first, selector.getPath()), "the new route");
   }
