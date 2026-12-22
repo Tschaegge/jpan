@@ -55,19 +55,19 @@ class HummingbirdRequestPathTest {
     assertEquals(36 + 8, path.getRawPath().length); // the meta header grows from 4 to 12 bytes
   }
 
-  /** Every packet carries the time it was sent, and the counter goes up by one per packet. */
+  /** Every packet carries the time it was sent, and one counter counts the packets of all paths. */
   @Test
   void testTimestamps() {
     HummingbirdRequestPath path = new HummingbirdRequestPath(scionPath(), new Flyover[0]);
     long before = System.currentTimeMillis() / 1000;
     HummingbirdPathRaw first = HummingbirdPathRaw.create(ByteBuffer.wrap(write(path, 100)));
+    path = new HummingbirdRequestPath(scionPath(), new Flyover[0]);
     HummingbirdPathRaw second = HummingbirdPathRaw.create(ByteBuffer.wrap(write(path, 100)));
     long after = System.currentTimeMillis() / 1000;
 
     assertTrue(before <= first.getBaseTimestamp() && first.getBaseTimestamp() <= after);
     assertTrue(first.getMillis() < 1000);
-    assertEquals(0, first.getCounter()); // a new path starts at 0
-    assertEquals(1, second.getCounter());
+    assertEquals(first.getCounter() + 1, second.getCounter());
   }
 
   /**

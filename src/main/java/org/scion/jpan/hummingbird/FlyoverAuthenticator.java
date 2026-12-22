@@ -15,6 +15,7 @@
 package org.scion.jpan.hummingbird;
 
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.scion.jpan.internal.header.HummingbirdMac;
 import org.scion.jpan.internal.header.HummingbirdPathConverter;
 import org.scion.jpan.internal.header.HummingbirdPathRaw;
@@ -26,7 +27,9 @@ import org.scion.jpan.internal.header.HummingbirdPathRaw;
  */
 final class FlyoverAuthenticator {
 
-  private int counter = 0;
+  // One for all paths, so that no two packets have the same timestamps and counter (Appendix A.1).
+  private static final AtomicInteger counter = new AtomicInteger();
+
   private final Flyover[] flyovers;
   private final HummingbirdMac[] macs; // one per flyover
   private final int[] hopOffsets; // where each flyover's hop field starts in the template
@@ -103,7 +106,7 @@ final class FlyoverAuthenticator {
 
   /**
    * Authenticates the template that was just written to {@code buffer} at {@code start}.
-   * Synchronized: counter and the arrays in macs change with every packet.
+   * Synchronized: the arrays in macs change with every packet.
    *
    * @param buffer the packet being written, with the template already in it
    * @param start the position of the template in {@code buffer}
@@ -114,7 +117,7 @@ final class FlyoverAuthenticator {
     long now = System.currentTimeMillis();
     int baseTs = (int) (now / 1000);
     int millis = (int) (now % 1000);
-    int highResTs = (millis << 22) | counter;
+    int highResTs = (millis << 22) | (counter.getAndIncrement() & 0x3FFFFF);
     buffer.putInt(start + 4, baseTs);
     buffer.putInt(start + 8, highResTs);
 
@@ -133,7 +136,5 @@ final class FlyoverAuthenticator {
       macs[i].aggregateMac(
           buffer, start + hop + 6, dstIsdAs, packetLength, resStartOffset, highResTs);
     }
-
-    counter = (counter + 1) & 0x3FFFFF;
   }
 }

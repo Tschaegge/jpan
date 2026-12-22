@@ -47,13 +47,7 @@ import org.scion.jpan.selectors.PathSelectorFactory;
 import org.scion.jpan.testutil.MockNetwork2;
 import org.scion.jpan.testutil.TestUtil;
 
-/**
- * HummingbirdPathSelector on JPAN's mock tiny4, from AS 112 over AS 110 to AS 111. The test owns
- * the clock, the alarms and the buyer, so nothing waits and every second is exact. The buyer logs
- * each call: "buy at 5 for 4" is a new purchase in second 5 for a window that starts in second 4,
- * and "retry" is a purchase that looks first for what was paid. No router checks the flyovers here;
- * LiveTiny4Test in hbird-conformance does.
- */
+/** Tests {@link HummingbirdPathSelector} on the mock tiny4 with a fake clock, timer and buyer. */
 class HummingbirdPathSelectorTest {
 
   private static final ScionSocketAddress REMOTE =
@@ -94,8 +88,8 @@ class HummingbirdPathSelectorTest {
         return sorted;
       };
 
-  // The selector's clock in Unix seconds. It starts an hour back, because writePath() checks with
-  // the real clock that a flyover has started, also one bought after advance().
+  // The selector's clock in Unix seconds, an hour behind: writing a packet throws for a flyover
+  // that has not started by the real clock.
   private final long start = System.currentTimeMillis() / 1000 - 3600;
   private long clock = start;
   private final Map<FutureTask<?>, Long> alarms = new LinkedHashMap<>(); // alarm, second it is due
@@ -118,10 +112,7 @@ class HummingbirdPathSelectorTest {
     nw.close();
   }
 
-  /**
-   * open() buys for the SCION path of the superclass, a second open() changes nothing, and close()
-   * forgets the path.
-   */
+  /** Buys in open(), rejects a second open() and forgets the path in close(). */
   @Test
   void testOpenBuys() {
     open(60, 20);
@@ -134,7 +125,7 @@ class HummingbirdPathSelectorTest {
     assertNull(selector.getPath());
   }
 
-  /** A failed purchase or path lookup makes open() throw and closes the selector again. */
+  /** Throws from open() and stays closed if the purchase or the path lookup fails. */
   @Test
   void testOpenFails() {
     selector = new TestSelector(60, 20);
@@ -152,7 +143,7 @@ class HummingbirdPathSelectorTest {
     assertEquals(ASES, flyovers());
   }
 
-  /** A destination in the own AS gets the empty SCION path and is never renewed. */
+  /** Gives a destination in the own AS the empty path and never renews it. */
   @Test
   void testOpenLocalAs() {
     selector = new TestSelector(60, 20);
@@ -163,10 +154,7 @@ class HummingbirdPathSelectorTest {
     assertAsked("buy at 0 for -1");
   }
 
-  /**
-   * Without a path open() buys nothing. The selector buys when a path appears, although the
-   * application cannot have sent yet, and the timer retries a failed purchase.
-   */
+  /** Buys as soon as a path appears after open() found none, and retries if that fails. */
   @Test
   void testOpenWithoutPath() {
     network = Network.NO_PATH;
@@ -181,10 +169,10 @@ class HummingbirdPathSelectorTest {
     assertEquals(ASES, flyovers());
   }
 
-  /** close() forgets the reservations and the retry: a reopened selector buys like a new one. */
+  /** Forgets reservations and retries in close(), so a reopened selector buys like a new one. */
   @Test
   void testCloseForgets() {
-    open(600, 20); // reservations to second 599
+    open(600, 20);
     selector.close();
     advance(10);
     network = Network.NO_PATH;
@@ -200,13 +188,10 @@ class HummingbirdPathSelectorTest {
     assertEquals(ASES, flyovers());
   }
 
-  /**
-   * The selector renews renewBefore seconds before the expiry, but only while the application
-   * sends, which it learns from the first packet written with each path.
-   */
+  /** Renews renewBefore seconds before the expiry, but only after a packet was sent on the path. */
   @Test
   void testRenewsOnlyWhileSending() {
-    open(10, 4); // reservations to second 9
+    open(10, 4);
     send();
     advance(4);
     assertAsked("buy at 0 for -1");
@@ -220,10 +205,10 @@ class HummingbirdPathSelectorTest {
     assertAsked("buy at 10 for 9");
   }
 
-  /** Expired flyovers leave the path. An idle selector buys new ones only for the next packet. */
+  /** Removes expired flyovers and buys new ones only for the next packet. */
   @Test
   void testExpiredFlyoversAreRemoved() {
-    open(10, 4); // reservations to second 9
+    open(10, 4);
     advance(8);
     assertEquals(ASES, flyovers(), "removed before they expired");
     advance(1);
@@ -235,14 +220,10 @@ class HummingbirdPathSelectorTest {
     assertEquals(ASES, flyovers());
   }
 
-  /**
-   * A purchase can take seconds. Flyovers that expire meanwhile leave the path when it returns, and
-   * the pause before a retry counts from the failure. open() offers no flyovers that expired during
-   * its purchase.
-   */
+  /** Drops flyovers that expire during a slow purchase and counts the retry pause from its end. */
   @Test
   void testSlowPurchase() {
-    open(10, 4); // reservations to second 9
+    open(10, 4);
     send();
     buyer.down = true;
     buyer.takes = 5;
@@ -258,10 +239,7 @@ class HummingbirdPathSelectorTest {
     assertEquals(0, flyovers(), "flyovers that expired during the purchase are in the path");
   }
 
-  /**
-   * A failed renewal keeps the path. The retry asks for the same window and looks first for what
-   * the failed attempt paid. The renewal after it is a new purchase again.
-   */
+  /** Keeps the path after a failed renewal and retries for the same window. */
   @Test
   void testFailedRenewalIsRetried() {
     open(10, 4);
@@ -278,14 +256,10 @@ class HummingbirdPathSelectorTest {
     assertAsked("buy at 10 for 9");
   }
 
-  /**
-   * A renewal that keeps failing is retried after 1, 2, 4 and 8 s for the same window. Then it
-   * pauses for one reservation duration and starts again with a new window. Meanwhile the flyovers
-   * leave the path when they expire.
-   */
+  /** Retries a failing renewal after 1, 2, 4 and 8 s, then pauses for one duration. */
   @Test
   void testRetryPauses() {
-    open(10, 4); // reservations to second 9
+    open(10, 4);
     send();
     buyer.down = true;
     advance(8);
@@ -304,10 +278,7 @@ class HummingbirdPathSelectorTest {
     assertAsked("buy at 30 for 29");
   }
 
-  /**
-   * A purchase that finds nothing to buy is no error: the selector sends without flyovers and asks
-   * again when a renewal would be due.
-   */
+  /** Sends without flyovers if nothing is for sale, and asks again when a renewal is due. */
   @Test
   void testNothingToBuyAsksAgain() {
     buyer.empty = true;
@@ -323,10 +294,7 @@ class HummingbirdPathSelectorTest {
     assertEquals(ASES, flyovers());
   }
 
-  /**
-   * On a new route a sending selector buys at once, not only when a renewal is due. It switches
-   * after the purchase, so that a route that still works keeps its flyovers until then.
-   */
+  /** Buys at once for a new route while sending, and switches only after the purchase. */
   @Test
   void testRouteChangeBuys() {
     open(600, 20);
@@ -340,7 +308,7 @@ class HummingbirdPathSelectorTest {
     assertEquals(ASES, flyovers());
   }
 
-  /** If the purchase for a new route fails, the selector follows without flyovers and retries. */
+  /** Follows a new route without flyovers if its purchase fails, and retries. */
   @Test
   void testRouteChangeFollowsWhenPurchaseFails() {
     open(600, 20);
@@ -357,7 +325,7 @@ class HummingbirdPathSelectorTest {
     assertEquals(ASES, flyovers());
   }
 
-  /** An idle selector follows to a new route without flyovers and buys for the next packet. */
+  /** Follows a new route without flyovers while idle, and buys for the next packet. */
   @Test
   void testRouteChangeFollowsWhileIdle() {
     open(600, 20);
@@ -372,7 +340,7 @@ class HummingbirdPathSelectorTest {
     assertEquals(ASES, flyovers());
   }
 
-  /** New bytes for the same route keep the flyovers and need no purchase. */
+  /** Keeps the flyovers and buys nothing when the same route comes with new bytes. */
   @Test
   void testNewBytesKeepFlyovers() {
     open(600, 20);
@@ -383,13 +351,10 @@ class HummingbirdPathSelectorTest {
     assertAsked("buy at 0 for -1");
   }
 
-  /**
-   * Without a SCION path the selector offers none and buys nothing. When the route returns, it
-   * offers the reservations it still has, and buys if a renewal fell due meanwhile.
-   */
+  /** Keeps its reservations while there is no path, and buys on return if a renewal fell due. */
   @Test
   void testNoPath() {
-    open(10, 4); // reservations to second 9, renewal due in second 5
+    open(10, 4);
     send();
     change(Network.NO_PATH);
     assertNull(selector.getPath(), "a path although the superclass has none");
@@ -404,10 +369,10 @@ class HummingbirdPathSelectorTest {
     assertEquals(ASES, flyovers());
   }
 
-  /** Reservations that expired while there was no path are not offered when the route returns. */
+  /** Drops reservations that expired while there was no path. */
   @Test
   void testNoPathUntilExpiry() {
-    open(10, 4); // reservations to second 9
+    open(10, 4);
     change(Network.NO_PATH);
     advance(9);
     change(Network.ROUTE_A);
@@ -417,7 +382,7 @@ class HummingbirdPathSelectorTest {
     assertAsked("buy at 9 for 8");
   }
 
-  /** A duration must fit the 16 bits of ResDuration, and renewBefore must leave time to renew. */
+  /** Rejects a duration that does not fit ResDuration and a renewBefore without time to renew. */
   @Test
   void testArguments() {
     assertRejected(65536, 600);
@@ -427,10 +392,7 @@ class HummingbirdPathSelectorTest {
     new TestSelector(60, 58).close();
   }
 
-  /**
-   * The factory's selectors buy with the factory's values. This test alone runs on the real clock
-   * and timer: 3 s reservations renewed 1 s ahead are due 1 to 2 s after open().
-   */
+  /** Gives each selector the factory's values. Uses the real clock and timer and takes 1 to 2 s. */
   @Test
   void testFactory() {
     PathSelectorFactory factory = HummingbirdPathSelector.Factory.create(policy, buyer, 1000, 3, 1);
@@ -447,7 +409,7 @@ class HummingbirdPathSelectorTest {
     assertEquals(3, buyer.duration);
   }
 
-  /** The path is renewed for the flyover that ends first: each AS may round the duration up. */
+  /** Returns the end of the flyover that ends first: each AS may round the duration up. */
   @Test
   void testExpiryOf() {
     Flyover late = new Flyover(0, 1, 1, 1, 1000, 30, new byte[16]);
@@ -455,7 +417,7 @@ class HummingbirdPathSelectorTest {
     assertEquals(1020, HummingbirdPathSelector.expiryOf(new Flyover[] {late, early, null}));
   }
 
-  /** Only ASes and interfaces count: new bytes for the same route keep the flyovers. */
+  /** Compares only ASes and interfaces, not the bytes. */
   @Test
   void testSameRoute() {
     long a = ScionUtil.parseIA("1-ff00:0:112");
@@ -471,7 +433,7 @@ class HummingbirdPathSelectorTest {
     assertFalse(sameRoute(path, FlyoverBuyerTest.path(raw, a, 1, b, 2))); // shorter
   }
 
-  /** Copies a path with other bytes, as the superclass gets it when the segments are renewed. */
+  /** Copies a path with other bytes, as after a segment renewal. */
   private static Path withNewBytes(Path path) {
     byte[] raw = path.getRawPath().clone();
     raw[raw.length - 1] ^= 0x55;
@@ -480,7 +442,10 @@ class HummingbirdPathSelectorTest {
     return PackageVisibilityHelper.createRequestPath(metadata, dst);
   }
 
-  /** Opens a selector to AS 111 in second 0. */
+  /**
+   * Opens a selector to AS 111 in second 0. The first window starts in second -1, so open(10, 4)
+   * buys reservations to second 9 and renews them from second 5.
+   */
   private void open(int duration, int renewBefore) {
     selector = new TestSelector(duration, renewBefore);
     selector.open(REMOTE);
@@ -571,7 +536,10 @@ class HummingbirdPathSelectorTest {
     }
   }
 
-  /** Stands in for the marketplace: sells one flyover per AS, or nothing, or fails. */
+  /**
+   * Sells one flyover per AS, or nothing, or fails. Logs each call, e.g. "buy at 5 for 4": a
+   * purchase in second 5 for a window from second 4, or "retry" instead of "buy" with lookFirst.
+   */
   private class FakeBuyer extends FlyoverBuyer {
 
     final List<String> calls = new CopyOnWriteArrayList<>();

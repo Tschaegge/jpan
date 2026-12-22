@@ -77,7 +77,6 @@ public class HummingbirdRequestPath extends RequestPath {
         original.getRemoteIsdAs(),
         dstIP,
         dstPort);
-    // Shared, so the counter of the two paths keeps counting up together.
     this.authenticator = original.authenticator;
     this.onFirstPacket = original.onFirstPacket;
   }

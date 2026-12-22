@@ -116,8 +116,7 @@ public final class MarketplaceClient {
   }
 
   /**
-   * Returns this account's unredeemed assets in all ASes that cover the whole time window. A retry
-   * finds a purchase whose answer got lost here, so that it does not buy again.
+   * Returns this account's unredeemed assets in all ASes that cover the whole time window.
    *
    * @param bandwidth in kbit/s, only returns assets with at least this bandwidth
    * @param startTime in Unix seconds

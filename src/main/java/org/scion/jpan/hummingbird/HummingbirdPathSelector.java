@@ -16,14 +16,13 @@ package org.scion.jpan.hummingbird;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.util.List;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.scion.jpan.Path;
-import org.scion.jpan.PathMetadata;
 import org.scion.jpan.PathPolicy;
 import org.scion.jpan.ScionService;
 import org.scion.jpan.ScionSocketAddress;
+import org.scion.jpan.ScionUtil;
 import org.scion.jpan.selectors.PathSelector;
 import org.scion.jpan.selectors.PathSelectorFactory;
 import org.scion.jpan.selectors.PathSelectorWithRefresh;
@@ -334,17 +333,7 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
 
   /** Whether both paths cross the same ASes through the same interfaces. */
   static boolean sameRoute(Path a, Path b) {
-    List<PathMetadata.PathInterface> x = a.getMetadata().getInterfaces();
-    List<PathMetadata.PathInterface> y = b.getMetadata().getInterfaces();
-    if (x.size() != y.size()) {
-      return false;
-    }
-    for (int i = 0; i < x.size(); i++) {
-      if (x.get(i).getIsdAs() != y.get(i).getIsdAs() || x.get(i).getId() != y.get(i).getId()) {
-        return false;
-      }
-    }
-    return true;
+    return ScionUtil.toStringPath(a.getMetadata()).equals(ScionUtil.toStringPath(b.getMetadata()));
   }
 
   /** Forgets the path, so that {@link #getPath()} returns null afterwards. */
