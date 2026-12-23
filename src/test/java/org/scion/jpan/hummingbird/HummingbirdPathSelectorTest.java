@@ -18,7 +18,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.scion.jpan.hummingbird.HummingbirdPathSelector.sameRoute;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
@@ -125,15 +124,23 @@ class HummingbirdPathSelectorTest {
     assertNull(selector.getPath());
   }
 
-  /** Throws from open() and stays closed if the purchase or the path lookup fails. */
+  /** Sends without flyovers and tries again if the first purchase fails. */
+  @Test
+  void testFirstPurchaseFails() {
+    buyer.down = true;
+    open(60, 20);
+    assertEquals(0, flyovers());
+    buyer.down = false;
+    send();
+    advance(1);
+    assertAsked("buy at 0 for -1", "retry at 1 for -1");
+    assertEquals(ASES, flyovers());
+  }
+
+  /** Throws from open() and stays closed if the path lookup fails. */
   @Test
   void testOpenFails() {
     selector = new TestSelector(60, 20);
-    buyer.down = true;
-    assertThrows(UncheckedIOException.class, () -> selector.open(REMOTE));
-    assertFalse(selector.isOpen());
-
-    buyer.down = false;
     network = Network.LOOKUP_FAILS;
     assertThrows(ScionRuntimeException.class, () -> selector.open(REMOTE));
     assertFalse(selector.isOpen(), "half open after a failed lookup");
@@ -154,7 +161,7 @@ class HummingbirdPathSelectorTest {
     assertAsked("buy at 0 for -1");
   }
 
-  /** Buys as soon as a path appears after open() found none, and retries if that fails. */
+  /** Buys as soon as a path appears after open() found none, and retries for the next packet. */
   @Test
   void testOpenWithoutPath() {
     network = Network.NO_PATH;
@@ -164,6 +171,7 @@ class HummingbirdPathSelectorTest {
     buyer.down = true;
     change(Network.ROUTE_A);
     buyer.down = false;
+    send();
     advance(1);
     assertAsked("buy at 0 for -1", "retry at 1 for -1");
     assertEquals(ASES, flyovers());
@@ -230,7 +238,7 @@ class HummingbirdPathSelectorTest {
     advance(5); // The renewal starts in second 5 and fails in second 10.
     assertEquals(0, flyovers(), "expired flyovers are still in the path");
     advance(8);
-    assertAsked("buy at 0 for -1", "buy at 5 for 4", "retry at 11 for 4", "retry at 18 for 4");
+    assertAsked("buy at 0 for -1", "buy at 5 for 4", "buy at 11 for 10", "buy at 18 for 17");
 
     selector.close();
     buyer.down = false;
@@ -256,26 +264,28 @@ class HummingbirdPathSelectorTest {
     assertAsked("buy at 10 for 9");
   }
 
-  /** Retries a failing renewal after 1, 2, 4 and 8 s, then pauses for one duration. */
+  /** Doubles the pause up to one duration, and keeps the window until half of it is over. */
   @Test
   void testRetryPauses() {
-    open(10, 4);
+    open(100, 10);
     send();
     buyer.down = true;
-    advance(8);
+    advance(98);
     assertEquals(ASES, flyovers(), "removed before they expired");
     advance(1);
     assertEquals(0, flyovers(), "expired flyovers are still in the path");
-    advance(20);
+    advance(217);
     assertAsked(
         "buy at 0 for -1",
-        "buy at 5 for 4",
-        "retry at 6 for 4",
-        "retry at 8 for 4",
-        "retry at 12 for 4",
-        "retry at 20 for 4");
-    advance(1);
-    assertAsked("buy at 30 for 29");
+        "buy at 89 for 88",
+        "retry at 90 for 88",
+        "retry at 92 for 88",
+        "retry at 96 for 88",
+        "retry at 104 for 88",
+        "retry at 120 for 88",
+        "buy at 152 for 151",
+        "buy at 216 for 215",
+        "buy at 316 for 315");
   }
 
   /** Sends without flyovers if nothing is for sale, and asks again when a renewal is due. */

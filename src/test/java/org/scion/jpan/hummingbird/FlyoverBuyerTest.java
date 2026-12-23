@@ -219,6 +219,7 @@ class FlyoverBuyerTest {
     assertEquals(0, FlyoverBuyer.price(free, 0xFFFFFFFFL, 0xFFFFFFFFL));
     assertEquals(0, FlyoverBuyer.price(max, 0, 0xFFFFFFFFL));
     assertEquals(0, FlyoverBuyer.price(max, 0xFFFFFFFFL, 0));
+    assertThrows(IllegalArgumentException.class, () -> new FlyoverBuyer(null, -1));
   }
 
   /** A reservation that does not fit into a flyover is rejected. */

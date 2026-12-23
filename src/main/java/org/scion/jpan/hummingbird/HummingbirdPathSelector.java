@@ -15,11 +15,11 @@
 package org.scion.jpan.hummingbird;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.scion.jpan.Path;
 import org.scion.jpan.PathPolicy;
+import org.scion.jpan.ScionRuntimeException;
 import org.scion.jpan.ScionService;
 import org.scion.jpan.ScionSocketAddress;
 import org.scion.jpan.ScionUtil;
@@ -45,9 +45,6 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
    */
   private static final int BACKDATE = 1;
 
-  /** Lists the seconds between attempts. Then the purchase pauses for one reservation duration. */
-  private static final int[] RETRY_DELAYS = {1, 2, 4, 8};
-
   private final FlyoverBuyer buyer;
   private final int bandwidth;
   private final int duration;
@@ -61,7 +58,7 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
   private long expiry; // Unix seconds
   private boolean opened; // open() is done
   private long roundStart; // window start of the purchase being tried
-  private int attempts; // failed attempts of that purchase; 0: the next attempt starts a new window
+  private int pause = 1; // seconds to wait after the next failure, doubles each time
   private long nextAttemptAt; // Unix seconds
   private Future<?> alarm;
 
@@ -118,30 +115,19 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
   }
 
   /**
-   * Finds the SCION paths to remote and buys flyovers for the best one. A destination in the own AS
-   * needs none, since no border router is on the way.
-   *
-   * @throws java.io.UncheckedIOException if the purchase fails; the selector is closed again, as
-   *     for any other exception, also of the path lookup
+   * Finds the SCION paths to remote and buys flyovers for the best one before it returns. If the
+   * purchase fails, the selector sends without flyovers and tries again, as after a failed renewal.
    */
   @Override
   public synchronized void open(ScionSocketAddress remote) {
-    if (isOpen()) {
-      // Checked here already: the catch below would close a selector that is in use.
-      throw new IllegalStateException("Path selector is already running");
-    }
     try {
       super.open(remote);
-      buy(super.getPath(), now() - BACKDATE, false);
-    } catch (IOException e) {
-      close();
-      throw new UncheckedIOException(e);
-    } catch (RuntimeException e) {
-      close();
+    } catch (ScionRuntimeException e) { // The path lookup failed.
+      close(); // Otherwise the next open() would throw, because the superclass stays half open.
       throw e;
     }
     opened = true;
-    renew(); // Sets the alarm and removes flyovers that expired during a slow purchase.
+    renew(); // Makes the first purchase, so that the first packet already has flyovers.
   }
 
   /** Returns the time in Unix seconds. The test replaces it. */
@@ -216,17 +202,10 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
    * as they were bought for that route and have not expired.
    */
   private void follow(Path current, long now) {
-    if (scionPath == null) {
-      return;
-    }
-
-    boolean expired = now >= expiry;
-    boolean hasFlyovers = flyovers.length > 0;
-
-    if (!sameRoute(current, scionPath)) {
-      LOG.warn("No Hummingbird reservations for the new route yet, sending without them");
+    if (scionPath == null || !sameRoute(current, scionPath)) {
+      LOG.warn("No Hummingbird reservations for this route yet, sending without them");
       publish(current, new Flyover[0]);
-    } else if (expired && hasFlyovers) {
+    } else if (now >= expiry && flyovers.length > 0) {
       // Removes expired flyovers, because write() throws once ResStartOffset exceeds 16 bits.
       LOG.warn("Hummingbird reservations expired, sending without them until renewed");
       publish(current, new Flyover[0]);
@@ -266,47 +245,34 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
   }
 
   /**
-   * Tries once to buy for {@code current}. All attempts of one purchase ask for the window of the
-   * first, so that a retry finds what an attempt paid for if its answer was lost.
+   * Tries once to buy for {@code current}. Retries ask for the same window until half of it is
+   * over, so that they find what an earlier attempt paid for. The pause doubles, up to one
+   * duration.
    */
   private void attempt(Path current, long now) {
-    if (attempts == 0) {
+    boolean retry = pause > 1 && now - roundStart < duration / 2;
+    if (!retry) {
       roundStart = now - BACKDATE;
     }
     try {
-      // The first attempt of a window cannot find anything.
-      buy(current, roundStart, attempts > 0);
-      attempts = 0;
+      buy(current, roundStart, retry);
+      pause = 1;
     } catch (Exception e) {
-      now = now(); // The pause counts from the failure, not from the start of the attempt.
-      if (attempts < RETRY_DELAYS.length) {
-        nextAttemptAt = now + RETRY_DELAYS[attempts];
-        attempts++;
-      } else {
-        nextAttemptAt = now + duration;
-        attempts = 0;
-      }
-      LOG.warn(
-          "Buying Hummingbird reservations failed, next try in {} s: {}",
-          nextAttemptAt - now,
-          e.toString());
+      LOG.warn("Buying Hummingbird reservations failed, next try in {} s: {}", pause, e.toString());
+      nextAttemptAt = now() + pause; // It counts from the failure, not from the start.
+      pause = Math.min(2 * pause, duration);
     }
   }
 
   /**
-   * Buys flyovers for {@code current} and switches to them. Does nothing without a path, which
-   * write() then reports. If nothing is bought, sends without flyovers and asks again when a
-   * renewal would be due.
+   * Buys flyovers for {@code current} and switches to them. If nothing is bought, sends without
+   * flyovers and asks again when a renewal would be due.
    *
-   * @param current the SCION path of the superclass, or null
    * @param start the start of the reservations in Unix seconds. It must be in the past, because
    *     ResStartOffset cannot be negative (Appendix A.4).
    * @param lookFirst whether to take what the account already has for the window
    */
   private void buy(Path current, long start, boolean lookFirst) throws IOException {
-    if (current == null) {
-      return;
-    }
     Flyover[] bought = buyer.buyPath(current, bandwidth, start, duration, lookFirst);
     long end = expiryOf(bought);
     if (end == Long.MAX_VALUE) {
@@ -343,7 +309,7 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
     path = null;
     scionPath = null;
     flyovers = null;
-    attempts = 0;
+    pause = 1;
     nextAttemptAt = 0;
     expiry = 0;
     opened = false;
@@ -358,7 +324,7 @@ public class HummingbirdPathSelector extends PathSelectorWithRefresh {
    * Makes the selectors for {@code send(buffer, address)}, with {@code
    * ScionDatagramChannel.newBuilder().pathSelectorsForSend(Factory.create(...))}. The channel keeps
    * one selector per IP address and port, each with its own purchases. The first send to an address
-   * waits for its purchase and throws an UncheckedIOException if that fails.
+   * waits for its purchase.
    */
   public static class Factory extends PathSelectorFactory.AbstractPathSelectorFactory {
 

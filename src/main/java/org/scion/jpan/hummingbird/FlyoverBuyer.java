@@ -43,7 +43,7 @@ public class FlyoverBuyer {
   /** Creates a buyer that spends at most maxPrice per {@link #buyPath} call. */
   public FlyoverBuyer(MarketplaceClient marketplace, long maxPrice) {
     if (maxPrice < 0) {
-      throw new IllegalArgumentException();
+      throw new IllegalArgumentException("maxPrice must not be negative, got " + maxPrice);
     }
     this.marketplace = marketplace;
     this.maxPrice = maxPrice;
