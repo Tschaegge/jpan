@@ -366,7 +366,7 @@ class FlyoverBuyerTest {
   }
 
   /** Returns a request path whose metadata has the given (ISD-AS, interface ID) pairs. */
-  static Path path(byte[] raw, long... isdAsAndId) {
+  private static Path path(byte[] raw, long... isdAsAndId) {
     PathMetadata.Builder metadata = PathMetadata.newBuilder().setRaw(raw.clone());
     for (int i = 0; i < isdAsAndId.length; i += 2) {
       metadata.addInterfaces(PathMetadata.PathInterface.create(isdAsAndId[i], isdAsAndId[i + 1]));
@@ -457,13 +457,14 @@ class FlyoverBuyerTest {
     assertEquals(ingress + ">" + egress, search.getIfIdIngress() + ">" + search.getIfIdEgress());
   }
 
-  /** Both lookups must use the bandwidth and window passed to buyPath. */
+  /** Both lookups use the bandwidth and window passed to buyPath, and cover all ASes at once. */
   private void assertLookups(int bandwidth, int duration) throws Exception {
     Marketplace.FetchReservationsRequest fetch =
         Marketplace.FetchReservationsRequest.parseFrom(takeRequest("FetchReservations"));
     assertEquals(bandwidth, fetch.getBandwidth());
     assertEquals(START, fetch.getStartsAt().getSeconds());
     assertEquals(START + duration, fetch.getStopsAt().getSeconds());
+    assertFalse(fetch.hasIa() || fetch.hasIngressId() || fetch.hasEgressId());
 
     Marketplace.SearchAssetsRequest search =
         Marketplace.SearchAssetsRequest.parseFrom(takeRequest("SearchAssets"));
@@ -471,6 +472,7 @@ class FlyoverBuyerTest {
     assertEquals(bandwidth, search.getMinRequiredBw());
     assertEquals(START, search.getStartsAtLatest().getSeconds());
     assertEquals(START + duration, search.getStopsAtEarliest().getSeconds());
+    assertFalse(search.hasIa() || search.hasIfIdIngress() || search.hasIfIdEgress());
   }
 
   private byte[] takeRequest(String method) throws InterruptedException {

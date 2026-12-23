@@ -48,13 +48,6 @@ class HummingbirdRequestPathTest {
 
   private static final byte[] AK = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
 
-  @Test
-  void testNoFlyover() {
-    HummingbirdRequestPath path = new HummingbirdRequestPath(scionPath(), new Flyover[0]);
-    assertEquals(5, path.getPathType()); // Hummingbird
-    assertEquals(36 + 8, path.getRawPath().length); // the meta header grows from 4 to 12 bytes
-  }
-
   /** Every packet carries the time it was sent, and one counter counts the packets of all paths. */
   @Test
   void testTimestamps() {

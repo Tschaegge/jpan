@@ -191,43 +191,6 @@ class MarketplaceClientTest {
         fromHex("1a08000000000000000f"), request.getBody().readByteArray()); // as curl
   }
 
-  /** One call for the whole path: bandwidth and window, no AS. */
-  @Test
-  void testFetchReservations() throws Exception {
-    start(MARKETPLACE_CERT);
-    server.enqueue(protoResponse(""));
-
-    assertTrue(client(MARKETPLACE_CERT).fetchReservations(1000, 1793705366L, 10).isEmpty());
-
-    RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
-    assertEquals("/proto.hummingbird.v1.MarketplaceService/FetchReservations", request.getPath());
-    Marketplace.FetchReservationsRequest sent =
-        Marketplace.FetchReservationsRequest.parseFrom(request.getBody().readByteArray());
-    assertEquals(1000, sent.getBandwidth());
-    assertEquals(1793705366L, sent.getStartsAt().getSeconds());
-    assertEquals(1793705376L, sent.getStopsAt().getSeconds());
-    assertFalse(sent.hasIa() || sent.hasIngressId() || sent.hasEgressId());
-  }
-
-  /** One search for the whole path: owned, bandwidth and window, no AS and no interfaces. */
-  @Test
-  void testSearchOwnedAssets() throws Exception {
-    start(MARKETPLACE_CERT);
-    server.enqueue(protoResponse(""));
-
-    assertTrue(client(MARKETPLACE_CERT).searchOwnedAssets(1000, 1793705366L, 10).isEmpty());
-
-    RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
-    assertEquals("/proto.hummingbird.v1.MarketplaceService/SearchAssets", request.getPath());
-    Marketplace.SearchAssetsRequest sent =
-        Marketplace.SearchAssetsRequest.parseFrom(request.getBody().readByteArray());
-    assertTrue(sent.getOwned());
-    assertEquals(1000, sent.getMinRequiredBw());
-    assertEquals(1793705366L, sent.getStartsAtLatest().getSeconds());
-    assertEquals(1793705376L, sent.getStopsAtEarliest().getSeconds());
-    assertFalse(sent.hasIa() || sent.hasIfIdIngress() || sent.hasIfIdEgress());
-  }
-
   private static MockResponse protoResponse(String hex) {
     return new MockResponse()
         .addHeader("Content-Type", "application/proto")

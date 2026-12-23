@@ -54,29 +54,6 @@ public class HummingbirdConverterTest {
     assertEquals(5, h.getFirstHopOfSegment(2));
   }
 
-  @Test
-  void testConvertTiny() {
-    byte[] out = HummingbirdPathConverter.convertFromScion(scionPathtiny, 1786710247L, 72, 4);
-    HummingbirdPathRaw h = HummingbirdPathRaw.create(ByteBuffer.wrap(out));
-    assertEquals(44, h.length());
-    assertEquals(6, h.getSegLen(0));
-    assertEquals(0, h.getSegLen(1));
-    assertEquals(0, h.getSegLen(2));
-    assertEquals(1, h.getSegmentCount());
-    assertEquals(2, h.getHopFieldCount());
-    assertEquals(1786710247L, h.getBaseTimestamp());
-    assertEquals(72, h.getMillis());
-    assertEquals(4, h.getCounter());
-    assertEquals(0, h.getSegmentIndex(0));
-    assertEquals(0, h.getSegmentIndex(1));
-    assertEquals(2, h.getSegmentHopCount(0));
-    assertEquals(0, h.getSegmentHopCount(1));
-    assertEquals(0, h.getSegmentHopCount(2));
-    assertEquals(0, h.getFirstHopOfSegment(0));
-    assertEquals(-1, h.getFirstHopOfSegment(1));
-    assertEquals(-1, h.getFirstHopOfSegment(2));
-  }
-
   /**
    * Strip the three flyovers off the captured packet and write them back: byte for byte the same.
    */

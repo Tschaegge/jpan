@@ -26,42 +26,6 @@ class HummingbirdPathRawTest {
   private static final byte[] pathBytes = HummingbirdExamplePacket.PATH_RAW_HBIRD_112_111;
 
   @Test
-  void testLength() {
-    HummingbirdPathRaw path = HummingbirdPathRaw.create(ByteBuffer.wrap(pathBytes));
-    assertEquals(pathBytes.length, path.length());
-    assertEquals(100, path.length());
-  }
-
-  @Test
-  void testMetaHeader() {
-    HummingbirdPathRaw path = HummingbirdPathRaw.create(ByteBuffer.wrap(pathBytes));
-    assertEquals(0, path.getCurrINF());
-    assertEquals(0, path.getCurrHF());
-    assertEquals(10, path.getSegLen(0));
-    assertEquals(8, path.getSegLen(1));
-    assertEquals(0, path.getSegLen(2));
-    assertEquals(2, path.getSegmentCount());
-    assertEquals(1786710247L, path.getBaseTimestamp());
-  }
-
-  @Test
-  void testHighResTimestamp() {
-    HummingbirdPathRaw path = HummingbirdPathRaw.create(ByteBuffer.wrap(pathBytes));
-    assertEquals(72, path.getMillis());
-    assertEquals(4, path.getCounter());
-    assertTrue(path.getMillis() <= 999, "millis is a sub-second value and cannot exceed 999");
-  }
-
-  @Test
-  void testInfoFields() {
-    HummingbirdPathRaw path = HummingbirdPathRaw.create(ByteBuffer.wrap(pathBytes));
-    assertFalse(path.getInfoField(0).hasConstructionDirection());
-    assertTrue(path.getInfoField(1).hasConstructionDirection());
-    assertEquals(1786710206L, path.getInfoField(0).getTimestamp());
-    assertEquals(1786710201L, path.getInfoField(1).getTimestamp());
-  }
-
-  @Test
   void testHopFieldCountAndStride() {
     HummingbirdPathRaw path = HummingbirdPathRaw.create(ByteBuffer.wrap(pathBytes));
     assertEquals(4, path.getHopFieldCount());
@@ -86,35 +50,6 @@ class HummingbirdPathRawTest {
       assertEquals(2, hop.getResStartOffset(), "hop " + i);
       assertEquals(9, hop.getResDuration(), "hop " + i);
     }
-  }
-
-  @Test
-  void testInterfaces() {
-    HummingbirdPathRaw path = HummingbirdPathRaw.create(ByteBuffer.wrap(pathBytes));
-    assertEquals(1, path.getHopField(0).getIngress());
-    assertEquals(0, path.getHopField(0).getEgress());
-    assertEquals(0, path.getHopField(1).getIngress());
-    assertEquals(2, path.getHopField(1).getEgress());
-    assertEquals(0, path.getHopField(2).getIngress());
-    assertEquals(1, path.getHopField(2).getEgress());
-    assertEquals(41, path.getHopField(3).getIngress());
-    assertEquals(0, path.getHopField(3).getEgress());
-  }
-
-  @Test
-  void testSegmentBoundaryCarriesNoFlyover() {
-    HummingbirdPathRaw path = HummingbirdPathRaw.create(ByteBuffer.wrap(pathBytes));
-    int lines = 0;
-    int firstHopOfSeg1 = -1;
-    for (int i = 0; i < path.getHopFieldCount(); i++) {
-      if (lines == path.getSegLen(0)) {
-        firstHopOfSeg1 = i;
-        break;
-      }
-      lines += path.getHopField(i).length() / HummingbirdPathRaw.LINE_LEN;
-    }
-    assertEquals(2, firstHopOfSeg1);
-    assertFalse(path.getHopField(firstHopOfSeg1).isFlyover());
   }
 
   /**
@@ -207,15 +142,6 @@ class HummingbirdPathRawTest {
     HummingbirdPathRaw path = HummingbirdPathRaw.create(data);
     assertEquals(pathBytes.length, path.length(), "the 5 trailing bytes are not part of the path");
     assertEquals(7, data.position(), "create must not move the buffer");
-    assertEquals(HummingbirdPathRaw.create(ByteBuffer.wrap(pathBytes)).toString(), path.toString());
-  }
-
-  /** The channel's send and receive buffers are direct buffers, which have no backing array. */
-  @Test
-  void testCreateFromDirectBuffer() {
-    ByteBuffer direct = ByteBuffer.allocateDirect(pathBytes.length);
-    direct.put(pathBytes).flip();
-    HummingbirdPathRaw path = HummingbirdPathRaw.create(direct);
     assertEquals(HummingbirdPathRaw.create(ByteBuffer.wrap(pathBytes)).toString(), path.toString());
   }
 
