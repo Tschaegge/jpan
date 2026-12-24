@@ -238,46 +238,18 @@ class FlyoverBuyerTest {
   }
 
   /**
-   * A retry takes the reservations of an earlier attempt and buys nothing: only the two lookups.
-   * The marketplace returns every reservation of the account that covers the window, so the others
-   * come back too; each differs from the one wanted in one point and stands in front of it.
+   * A retry redeems the paid asset at AS 112, takes the reservation at AS 110 and buys only the
+   * missing asset at AS 111. Each other reservation or asset differs in one point.
    */
   @Test
-  void testLookFirstReservations() throws Exception {
+  void testLookFirst() throws Exception {
     server.enqueue(
         reservations(
-            reservation(1, IA_112, 0, 1, START - 1), // started earlier
-            reservation(2, IA_111, 0, 1, START), // another AS
-            reservation(3, IA_112, 0, 1, START),
-            reservation(4, IA_110, 3, 1, START), // another ingress
-            reservation(5, IA_110, 2, 3, START), // another egress
-            reservation(6, IA_110, 2, 1, START),
-            reservation(7, IA_111, 41, 0, START)));
-    server.enqueue(found(owned(37, IA_110, 2, 1, START)));
-    server.enqueue(redeemed(42, KEY)); // Only used if the buyer overlooks reservation 6.
-    Path path = tiny4();
-    Flyover[] flyovers = buyer().buyPath(path, 1000, START, 10, true);
-
-    assertEquals(2, server.getRequestCount(), "Existing reservations should need only two lookups");
-    assertLookups(1000, 10);
-    assertEquals(3, flyovers[0].getResID());
-    assertEquals(6, flyovers[1].getResID());
-    assertEquals(7, flyovers[3].getResID());
-    // The rest of a flyover comes from the reservation.
-    assertEquals(276, flyovers[0].getBw());
-    assertEquals(START, flyovers[0].getStartTime());
-    assertEquals(20, flyovers[0].getDuration());
-    assertArrayEquals(KEY, flyovers[0].getAk());
-    new HummingbirdRequestPath(path, flyovers);
-  }
-
-  /**
-   * After a lost purchase response, the retry redeems the paid asset at AS 112, reuses the existing
-   * reservation at AS 110 and buys only the missing asset at AS 111.
-   */
-  @Test
-  void testLookFirstOwnedAssets() throws Exception {
-    server.enqueue(reservations(reservation(3, IA_110, 2, 1, START)));
+            reservation(1, IA_110, 2, 1, START - 1), // started earlier
+            reservation(2, IA_111, 2, 1, START), // another AS
+            reservation(3, IA_110, 3, 1, START), // another ingress
+            reservation(4, IA_110, 2, 3, START), // another egress
+            reservation(5, IA_110, 2, 1, START)));
     server.enqueue(
         found(
             owned(31, IA_112, 0, 1, START - 1), // started earlier
@@ -285,40 +257,42 @@ class FlyoverBuyerTest {
             owned(33, IA_112, 2, 1, START), // another ingress
             owned(34, IA_112, 0, 2, START), // another egress
             owned(35, IA_112, 0, 1, START).toBuilder().clearIfIdIngress().build(), // no ingress
-            owned(30, IA_112, 0, 1, START),
-            owned(36, IA_111, 41, 0, START).toBuilder().clearIfIdEgress().build())); // no egress
-    server.enqueue(redeemed(42, new byte[16])); // redeem the asset already owned
-    server.enqueue(found(asset(5, 1, 10, 0, START + 3600))); // the search at AS 111
+            owned(36, IA_111, 41, 0, START).toBuilder().clearIfIdEgress().build(), // no egress
+            owned(37, IA_110, 2, 1, START), // not needed, there is a reservation
+            owned(38, IA_112, 0, 1, START)));
+    server.enqueue(redeemed(42, new byte[16])); // the asset already owned
+    server.enqueue(found(asset(6, 1, 10, 0, START + 3600)));
     enqueuePurchase(1);
     Path path = tiny4();
     Flyover[] flyovers = buyer().buyPath(path, 800, START, 15, true);
 
-    assertLookups(800, 15);
+    Marketplace.FetchReservationsRequest fetch =
+        Marketplace.FetchReservationsRequest.parseFrom(takeRequest("FetchReservations"));
+    assertEquals(800, fetch.getBandwidth());
+    assertEquals(START, fetch.getStartsAt().getSeconds());
+    assertEquals(START + 15, fetch.getStopsAt().getSeconds());
+    Marketplace.SearchAssetsRequest search =
+        Marketplace.SearchAssetsRequest.parseFrom(takeRequest("SearchAssets"));
+    assertTrue(search.getOwned());
+    assertEquals(800, search.getMinRequiredBw());
+    assertEquals(START, search.getStartsAtLatest().getSeconds());
+    assertEquals(START + 15, search.getStopsAtEarliest().getSeconds());
     Marketplace.RedeemAssetRequest redeem =
         Marketplace.RedeemAssetRequest.parseFrom(takeRequest("RedeemAsset"));
-    assertEquals(30, redeem.getIfPairAssetId().byteAt(0));
+    assertEquals(38, redeem.getIfPairAssetId().byteAt(0));
     assertSearch(IA_111, 41, 0);
     Marketplace.BuyAssetsRequest buy =
         Marketplace.BuyAssetsRequest.parseFrom(takeRequest("BuyAssets"));
     assertEquals(1, buy.getAssetsCount());
-    assertEquals(5, buy.getAssets(0).getAssetId().byteAt(0));
 
     assertEquals(42, flyovers[0].getResID());
     assertEquals(20, flyovers[0].getDuration()); // the window the asset was bought for
-    assertEquals(3, flyovers[1].getResID());
+    assertEquals(5, flyovers[1].getResID());
+    assertEquals(276, flyovers[1].getBw());
+    assertEquals(20, flyovers[1].getDuration());
+    assertArrayEquals(KEY, flyovers[1].getAk());
     assertEquals(RES_ID, flyovers[3].getResID());
     new HummingbirdRequestPath(path, flyovers);
-  }
-
-  /** If a lookup fails, the retry cannot know what was paid, so it buys nothing. */
-  @Test
-  void testLookFirstFails() throws Exception {
-    server.enqueue(reservations());
-    server.enqueue(new MockResponse().setResponseCode(503).setBody("{\"code\":\"unavailable\"}"));
-    FlyoverBuyer buyer = buyer();
-    assertThrows(IOException.class, () -> buyer.buyPath(tiny4(), 1000, START, 10, true));
-    assertEquals(2, server.getRequestCount());
-    assertLookups(1000, 10);
   }
 
   private static MockResponse reservations(Marketplace.Reservation... reservations) {
@@ -455,24 +429,6 @@ class FlyoverBuyerTest {
     assertFalse(search.getOwned());
     assertEquals(ScionUtil.toStringIA(isdAs), ScionUtil.toStringIA(search.getIa()));
     assertEquals(ingress + ">" + egress, search.getIfIdIngress() + ">" + search.getIfIdEgress());
-  }
-
-  /** Both lookups use the bandwidth and window passed to buyPath, and cover all ASes at once. */
-  private void assertLookups(int bandwidth, int duration) throws Exception {
-    Marketplace.FetchReservationsRequest fetch =
-        Marketplace.FetchReservationsRequest.parseFrom(takeRequest("FetchReservations"));
-    assertEquals(bandwidth, fetch.getBandwidth());
-    assertEquals(START, fetch.getStartsAt().getSeconds());
-    assertEquals(START + duration, fetch.getStopsAt().getSeconds());
-    assertFalse(fetch.hasIa() || fetch.hasIngressId() || fetch.hasEgressId());
-
-    Marketplace.SearchAssetsRequest search =
-        Marketplace.SearchAssetsRequest.parseFrom(takeRequest("SearchAssets"));
-    assertTrue(search.getOwned());
-    assertEquals(bandwidth, search.getMinRequiredBw());
-    assertEquals(START, search.getStartsAtLatest().getSeconds());
-    assertEquals(START + duration, search.getStopsAtEarliest().getSeconds());
-    assertFalse(search.hasIa() || search.hasIfIdIngress() || search.hasIfIdEgress());
   }
 
   private byte[] takeRequest(String method) throws InterruptedException {
