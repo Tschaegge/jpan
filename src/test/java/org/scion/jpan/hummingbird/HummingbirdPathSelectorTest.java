@@ -80,7 +80,7 @@ class HummingbirdPathSelectorTest {
 
   @AfterEach
   void afterEach() {
-    network.close(); // This must come first, or the next test hangs.
+    network.close();
     selector.close();
   }
 
@@ -162,6 +162,7 @@ class HummingbirdPathSelectorTest {
     assertPath("B, best effort");
     sendFor(1); // At most one purchase per second.
     assertPath("B, bought at 7");
+    assertAsked("A at 0", "A at 6", "B at 7");
   }
 
   /** A lookup can find no path for a while, and new bytes for the same route. */

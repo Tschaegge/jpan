@@ -211,8 +211,7 @@ public final class MarketplaceClient {
   }
 
   /**
-   * Returns this account's reservations in all ASes that cover the whole time window. A retry finds
-   * a redemption whose answer got lost here, so that it does not buy again.
+   * Returns this account's reservations in all ASes that cover the whole time window.
    *
    * @param bandwidth in kbit/s, only returns reservations with at least this bandwidth
    * @param startTime absolute Unix seconds
